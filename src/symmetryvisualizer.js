@@ -27,6 +27,8 @@ import {
  * the shaft is centred on the instance origin, the head sits on top of it,
  * the instance is scaled along y by the arrow length and rotated by `quat`.
  */
+const SYM_ARROW_COLOR = 0xea580c;
+
 class InstancedArrowSet {
     constructor(crystal, count, color, opacity, name) {
         let arrowGeometry = new THREE.CylinderGeometry(
@@ -170,6 +172,16 @@ export class SymmetryVisualizer {
         this.planesCheckboxEl = planesCheckboxEl;
         this.autoplayCheckboxEl = autoplayCheckboxEl;
 
+        // Close and "look along axis" buttons inside the docked panel
+        if (this.panelEl) {
+            this.panelEl.find('[data-sym-close]').on('click', () => this.deactivate());
+            this.viewAxisBtn = this.panelEl.find('#sym-view-axis-btn');
+            this.viewAxisBtn.on('click', () => this.viewAlongAxis());
+            if (typeof ResizeObserver !== 'undefined') {
+                new ResizeObserver(() => { if (this.active) this.layoutDock(); }).observe(this.panelEl.get(0));
+            }
+        }
+
         // Toggle button shows/hides the panel
         if (this.toggleBtn) {
             this.toggleBtn.on('click', () => {
@@ -193,9 +205,11 @@ export class SymmetryVisualizer {
 
         // Sliders: animate the operation
         if (this.sliderRotEl) {
+            // a single progress value drives the rotation (about the real
+            // axis) and the intrinsic screw/glide translation together
             this.sliderRotEl.on('input', () => {
                 let t = parseFloat(this.sliderRotEl.val()) / 100.0;
-                this.setSliderValues(t, this.sliderTransValue);
+                this.setSliderValues(t, t);
             });
         }
         if (this.sliderTransEl) {
@@ -432,10 +446,8 @@ export class SymmetryVisualizer {
 
         // Show UI panel
         if (this.panelEl) this.panelEl.show();
-        if (this.toggleBtn) {
-            this.toggleBtn.text('✕ Close');
-            this.toggleBtn.css('background', '#dc2626');
-        }
+        if (this.toggleBtn) this.toggleBtn.hide();
+        this.layoutDock();
 
         // Auto-select the first non-identity operation
         let firstNonIdentity = this.cartesianOps.findIndex(op => op.label !== 'E (Identity)');
@@ -464,12 +476,7 @@ export class SymmetryVisualizer {
         this.crystal.amplitude = this.savedAmplitude;
         this.crystal.paused = this.savedPaused;
 
-        if (this.symElementMesh) {
-            this.crystal.scene.remove(this.symElementMesh);
-            if (this.symElementMesh.geometry) this.symElementMesh.geometry.dispose();
-            if (this.symElementMesh.material) this.symElementMesh.material.dispose();
-            this.symElementMesh = null;
-        }
+        this.drawSymmetryElement(null); // removes and disposes the element glyphs
 
         // Remove ghost lattice
         this.removeGhostLattice();
@@ -488,10 +495,8 @@ export class SymmetryVisualizer {
 
         // Hide UI panel
         if (this.panelEl) this.panelEl.hide();
-        if (this.toggleBtn) {
-            this.toggleBtn.text('⚛ Symmetry');
-            this.toggleBtn.css('background', 'rgba(2, 132, 199, 0.9)');
-        }
+        if (this.toggleBtn) this.toggleBtn.show();
+        this.layoutDock();
 
         // Trigger a render
         this.crystal.needsRender = true;
@@ -646,8 +651,7 @@ export class SymmetryVisualizer {
         let speed = 0.5;
         this.autoplayPhase += speed * dt;
 
-        let hasTrans = this.sliderTransContainer && this.sliderTransContainer.is(':visible');
-        let maxPhase = 1.0; // Both animate simultaneously
+        let maxPhase = 1.0; // rotation and translation animate together
 
         // Add a 1 second pause (0.5 phase at speed 0.5) at the end of the animation
         if (this.autoplayPhase > maxPhase + 0.5) {
@@ -655,7 +659,7 @@ export class SymmetryVisualizer {
         }
 
         let rotVal = this.autoplayPhase;
-        let transVal = hasTrans ? this.autoplayPhase : 0;
+        let transVal = this.autoplayPhase;
 
         rotVal = Math.min(Math.max(rotVal, 0), 1);
         transVal = Math.min(Math.max(transVal, 0), 1);
@@ -1187,42 +1191,9 @@ export class SymmetryVisualizer {
         if (this.sliderRotEl) this.sliderRotEl.val(0);
         if (this.sliderTransEl) this.sliderTransEl.val(0);
 
-        // Check if there is a translation component
-        let ti = op.t_intrinsic;
-        let hasTrans = (Math.abs(ti[0]) > 1e-4 || Math.abs(ti[1]) > 1e-4 || Math.abs(ti[2]) > 1e-4);
-        let isIdentityRot = (op.label === 'E (Identity)' || (op.angle < 1e-4 && !op.isImproper));
-
-        // Show/hide sliders
-        if (this.sliderTransContainer) {
-            if (hasTrans) this.sliderTransContainer.show();
-            else this.sliderTransContainer.hide();
-        }
-        
-        if (this.sliderRotContainer) {
-            if (isIdentityRot && hasTrans) {
-                this.sliderRotContainer.hide(); // Pure translation
-            } else {
-                this.sliderRotContainer.show();
-                if (this.sliderRotLabel) {
-                    let rotText = "Rotation:";
-                    if (op.isImproper) {
-                        if (op.label.startsWith('i')) rotText = "Inversion:";
-                        else if (op.label.startsWith('σ')) rotText = "Reflection:";
-                        else rotText = "Improper Rotation:";
-                    }
-                    this.sliderRotLabel.text(rotText);
-                }
-            }
-        }
-
-        // Update label
-        if (this.labelEl) {
-            let angleDeg = Math.round(op.angle * 180 / Math.PI);
-            let info = op.label;
-            if (!op.isImproper && op.angle > 0.01) {
-                info += ` — Axis: (${op.axis.x.toFixed(2)}, ${op.axis.y.toFixed(2)}, ${op.axis.z.toFixed(2)}), Angle: ${angleDeg}°`;
-            }
-            this.labelEl.text(info);
+        if (this.viewAxisBtn) {
+            let hasAxis = op.angle > 1e-4 || (op.isImproper && !op.label.startsWith('i'));
+            this.viewAxisBtn.prop('disabled', !hasAxis);
         }
 
         // Create ghost lattice
@@ -1232,6 +1203,7 @@ export class SymmetryVisualizer {
 
         // Set atoms and main arrows to equilibrium (t=0)
         this.applyInterpolatedOperation(op, 0, 0);
+        this.updateProgressText();
 
         this.refreshGhostBondsVisibility();
         this.drawSymmetryElement(op);
@@ -1307,6 +1279,7 @@ export class SymmetryVisualizer {
 
         let op = this.cartesianOps[this.currentOpIndex];
         this.applyInterpolatedOperation(op, this.sliderRotValue, this.sliderTransValue);
+        this.updateProgressText();
 
         this.crystal.needsRender = true;
         this.crystal.startAnimationLoop();
@@ -1590,85 +1563,237 @@ export class SymmetryVisualizer {
     // ─────────────────────────────────────────────
 
     /**
-     * Show the eigenvalue lambda of the selected mode under the selected
-     * operation: D(g) e = lambda e. The moved arrows (R u_i) coincide with the
-     * final ghost arrows, which are drawn as lambda * u_j.
+     * The panel is docked under the 3D view: shrink the canvas container by
+     * the panel height so the panel never covers the crystal.
+     */
+    layoutDock() {
+        let container = this.crystal && this.crystal.container;
+        if (!container || !container.css) return;
+        let h = (this.active && this.panelEl && this.panelEl.is(':visible')) ? Math.ceil(this.panelEl.outerHeight()) : 0;
+        if (this.dockHeight === h) return;
+        this.dockHeight = h;
+        container.css('height', h ? `calc(100% - ${h}px)` : '');
+        if (typeof this.crystal.onWindowResize === 'function') this.crystal.onWindowResize();
+        this.crystal.needsRender = true;
+        this.crystal.startAnimationLoop();
+    }
+
+    /** Point the camera along the axis (or mirror normal) of the selected operation. */
+    viewAlongAxis() {
+        let op = this.cartesianOps && this.cartesianOps[this.currentOpIndex];
+        let cam = this.crystal.camera;
+        if (!op || !cam || !op.axis) return;
+        let axis = op.axis.clone().normalize();
+        let dist = cam.position.length() || this.crystal.cameraDistance || 300;
+        cam.position.copy(axis).multiplyScalar(dist);
+        cam.up.set(0, 0, 1);
+        if (Math.abs(axis.z) > 0.9) cam.up.set(0, 1, 0);
+        cam.lookAt(0, 0, 0);
+        this.crystal.needsRender = true;
+        this.crystal.startAnimationLoop();
+    }
+
+    /** Text next to the progress slider: how far the operation has been applied. */
+    updateProgressText() {
+        let el = this.sliderRotLabel;
+        let op = this.cartesianOps && this.cartesianOps[this.currentOpIndex];
+        if (!el || !el.length || !op) return;
+        let t = this.sliderRotValue || 0;
+        let ti = op.t_intrinsic || [0, 0, 0];
+        let shift = Math.hypot(ti[0], ti[1], ti[2]);
+        let shiftText = shift > 1e-4 ? ` + ${(t * shift).toFixed(2)} Å` : '';
+        let text;
+        if (op.label.startsWith('E')) {
+            text = 'Identity';
+        } else if (op.label.startsWith('Translation')) {
+            text = `Shift ${(t * shift).toFixed(2)} Å`;
+        } else if (!op.isImproper) {
+            let deg = Math.round(op.angle * 180 / Math.PI);
+            text = `${Math.round(t * deg)}° of ${deg}°${shiftText}`;
+        } else if (op.label.startsWith('i')) {
+            text = `Inversion ${Math.round(t * 100)}%`;
+        } else if (op.label.startsWith('σ')) {
+            text = `Reflection ${Math.round(t * 100)}%${shiftText}`;
+        } else {
+            text = `Rotoinversion ${Math.round(t * 100)}%`;
+        }
+        el.text(text);
+    }
+
+    /**
+     * Readout under the slider: the operation and how the selected mode
+     * transforms under it (D(g) e = lambda e).
      */
     updateEigenvalueLabel() {
         if (!this.labelEl || this.currentOpIndex < 0) return;
         let op = this.cartesianOps[this.currentOpIndex];
         if (!op) return;
         if (!this.currentLambda) this.getAdaptedVibrationComponents(op);
-        let info = op.label;
-        if (!op.isImproper && op.angle > 0.01) {
-            info += ` — Axis: (${op.axis.x.toFixed(2)}, ${op.axis.y.toFixed(2)}, ${op.axis.z.toFixed(2)}), Angle: ${Math.round(op.angle * 180 / Math.PI)}°`;
-        }
+        let dl = this.labelEl.get(0);
+        if (!dl) return;
+        dl.replaceChildren();
+        let row = (term, value, cls) => {
+            let dt = document.createElement('dt');
+            dt.textContent = term;
+            let dd = document.createElement('dd');
+            dd.textContent = value;
+            if (cls) dd.className = cls;
+            dl.append(dt, dd);
+        };
+        let note = (text) => {
+            let dd = document.createElement('dd');
+            dd.className = 'sym-note';
+            dd.textContent = text;
+            dl.append(dd);
+        };
         let L = this.currentLambda;
         if (L) {
             let [re, im] = L.value;
-            let deg = Math.round(L.phase * 180 / Math.PI);
-            let txt = ` | mode eigenvalue λ = ${re.toFixed(2)} ${im < 0 ? '−' : '+'} ${Math.abs(im).toFixed(2)}i (phase ${deg}°)`;
-            if (L.pam && L.pam.integer !== null) txt += `, PAM m = ${L.pam.integer} (mod ${L.order})`;
-            if (L.degeneracy > 1) txt += `; showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes`;
-            info += txt;
+            let fmt = (x) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(2);
+            row('Mode eigenvalue λ', `${fmt(re)} ${im < 0 ? '−' : '+'} ${Math.abs(im).toFixed(2)}i`);
+            row('Phase of λ', `${Math.round(L.phase * 180 / Math.PI)}°`);
+            if (L.pam && L.pam.integer !== null) {
+                row('Pseudo-angular momentum', `m = ${L.pam.integer} (mod ${L.order})`, 'sym-pam');
+            }
+            if (L.degeneracy > 1) {
+                note(`Showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes.`);
+            }
         } else {
-            info += ' | this operation does not map the mode onto itself (not a symmetry of q, or the mode is not an eigenvector)';
+            note('This operation does not map the selected mode onto itself, so it has no eigenvalue here.');
         }
-        this.labelEl.text(info);
+        this.layoutDock();
     }
 
+    /**
+     * Draw the symmetry element of `op` with the usual crystallographic
+     * glyphs, through its real location (op.pivot):
+     *  rotation axis: line + n-gon marker + arc showing the sense and angle
+     *  screw axis:    line + n-gon marker + helix with the screw pitch
+     *  rotoinversion: line + n-gon marker with a centre dot + arc
+     *  mirror:        framed plane; glide adds an arrow along the glide vector
+     *  inversion:     centre point with a ring
+     *  translation:   arrow
+     * Drawn on top of the crystal so it stays visible behind atoms.
+     */
     drawSymmetryElement(op) {
         if (this.symElementMesh) {
             this.crystal.scene.remove(this.symElementMesh);
-            if (this.symElementMesh.geometry) this.symElementMesh.geometry.dispose();
-            if (this.symElementMesh.material) this.symElementMesh.material.dispose();
+            this.symElementMesh.traverse((o) => {
+                if (o.geometry) o.geometry.dispose();
+                if (o.material) o.material.dispose();
+            });
             this.symElementMesh = null;
         }
-
         if (!op || op.label === 'E (Identity)') return;
 
-        // A point of the symmetry element (axis, plane or centre) in viewer
-        // space: the crystallographic origin is at -geometricCenter.
+        let extent = 5;
+        for (let p of (this.crystal.atompos || [])) extent = Math.max(extent, p.length());
+
+        const COLORS = { rotation: 0xc026d3, mirror: 0x0891b2, inversion: 0xd97706, translation: 0x16a34a };
+        let mat = (color, opacity = 0.95) => new THREE.MeshBasicMaterial({
+            color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide
+        });
+        let group = new THREE.Group();
+        group.renderOrder = 999;
         let pv = op.pivot || [0, 0, 0];
-        let center = new THREE.Vector3(pv[0], pv[1], pv[2]).sub(this.crystal.geometricCenter);
+        group.position.set(pv[0], pv[1], pv[2]).sub(this.crystal.geometricCenter);
 
-        if (op.label.startsWith('i')) {
-            // Draw Inversion center as a glowing amber dot
-            let geom = new THREE.SphereGeometry(0.2, 16, 16);
-            let mat = new THREE.MeshPhongMaterial({ color: 0xffea00, emissive: 0xaa8800, shininess: 100, transparent: true, opacity: 0.9, depthWrite: false });
-            let mesh = new THREE.Mesh(geom, mat);
-            mesh.position.copy(center);
-            this.symElementMesh = mesh;
-            this.crystal.scene.add(mesh);
-        } else if (op.label.startsWith('σ')) {
-            // Draw Mirror plane as a semi-transparent cyan surface
-            let geom = new THREE.PlaneGeometry(25, 25);
-            let mat = new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
-            let mesh = new THREE.Mesh(geom, mat);
-            
-            // Align plane with the normal (op.axis)
-            let zAxis = new THREE.Vector3(0, 0, 1);
-            let quaternion = new THREE.Quaternion().setFromUnitVectors(zAxis, op.axis);
-            mesh.quaternion.copy(quaternion);
-            mesh.position.copy(center);
+        let up = new THREE.Vector3(0, 1, 0);
+        let axis = op.axis ? op.axis.clone().normalize() : new THREE.Vector3(0, 0, 1);
+        // unit vector perpendicular to the axis
+        let perp = new THREE.Vector3().crossVectors(axis, Math.abs(axis.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0)).normalize();
+        let perp2 = new THREE.Vector3().crossVectors(axis, perp).normalize();
 
-            this.symElementMesh = mesh;
-            this.crystal.scene.add(mesh);
-        } else if (op.label.startsWith('C') || op.label.startsWith('S')) {
-            // Draw Rotation axis as a glowing magenta line/cylinder
-            let geom = new THREE.CylinderGeometry(0.02, 0.02, 50, 12);
-            let mat = new THREE.MeshBasicMaterial({ color: 0xff00ff, transparent: true, opacity: 0.5, depthWrite: false });
-            let mesh = new THREE.Mesh(geom, mat);
-            
-            // Align cylinder with axis
-            let yAxis = new THREE.Vector3(0, 1, 0);
-            let quaternion = new THREE.Quaternion().setFromUnitVectors(yAxis, op.axis);
-            mesh.quaternion.copy(quaternion);
-            mesh.position.copy(center);
+        let add = (mesh) => { mesh.renderOrder = 999; group.add(mesh); return mesh; };
+        let rod = (from, to, radius, material) => {
+            let dir = new THREE.Vector3().subVectors(to, from);
+            let len = dir.length();
+            let m = add(new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, 12, 1, true), material));
+            m.position.copy(from).addScaledVector(dir, 0.5);
+            m.quaternion.setFromUnitVectors(up, dir.normalize());
+            return m;
+        };
+        let arrowHead = (tip, dir, material, size = 0.22) => {
+            let m = add(new THREE.Mesh(new THREE.ConeGeometry(size * 0.6, size * 1.6, 16), material));
+            m.quaternion.setFromUnitVectors(up, dir.clone().normalize());
+            m.position.copy(tip).addScaledVector(dir.clone().normalize(), -size * 0.8);
+            return m;
+        };
+        let arrow = (from, vec, material) => {
+            let to = from.clone().add(vec);
+            rod(from, to.clone().addScaledVector(vec.clone().normalize(), -0.3), 0.035, material);
+            arrowHead(to, vec, material);
+        };
+        let polygonMarker = (n, material, radius = 0.4) => {
+            let geom = n === 2
+                ? new THREE.CircleGeometry(radius, 32).scale(1, 0.5, 1)    // lens for 2-fold
+                : new THREE.CircleGeometry(radius, Math.max(n, 3));
+            let m = add(new THREE.Mesh(geom, material));
+            m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+            return m;
+        };
+        let curveTube = (points, material, radius = 0.05) => {
+            let curve = new THREE.CatmullRomCurve3(points);
+            add(new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(16, points.length * 2), radius, 8, false), material));
+            let a = points[points.length - 2], b = points[points.length - 1];
+            arrowHead(b, new THREE.Vector3().subVectors(b, a), material, 0.3);
+        };
+        let pointOnCircle = (r, phi, h = 0) => new THREE.Vector3()
+            .addScaledVector(perp, r * Math.cos(phi)).addScaledVector(perp2, r * Math.sin(phi)).addScaledVector(axis, h);
 
-            this.symElementMesh = mesh;
-            this.crystal.scene.add(mesh);
+        let ti = new THREE.Vector3(...(op.t_intrinsic || [0, 0, 0]));
+        let isMirror = op.label.startsWith('σ');
+        let isInversion = op.label.startsWith('i');
+        let isTranslation = op.label.startsWith('Translation');
+
+        if (isTranslation) {
+            arrow(new THREE.Vector3(), ti, mat(COLORS.translation));
+        } else if (isInversion) {
+            let m = mat(COLORS.inversion);
+            add(new THREE.Mesh(new THREE.SphereGeometry(0.14, 20, 14), m));
+            let ring = add(new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.03, 8, 40), m));
+            if (this.crystal.camera) ring.quaternion.copy(this.crystal.camera.quaternion);
+        } else if (isMirror) {
+            let normal = axis;
+            let size = 2 * extent;
+            let fill = add(new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat(COLORS.mirror, 0.12)));
+            fill.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+            let frame = add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(size, size)),
+                new THREE.LineBasicMaterial({ color: COLORS.mirror, transparent: true, opacity: 0.9, depthTest: false })));
+            frame.quaternion.copy(fill.quaternion);
+            if (ti.length() > 1e-4) arrow(new THREE.Vector3(), ti, mat(COLORS.mirror));
+        } else {
+            // proper rotation / screw / rotoinversion
+            let m = mat(COLORS.rotation);
+            let half = extent * 1.1;
+            rod(axis.clone().multiplyScalar(-half), axis.clone().multiplyScalar(half), 0.035, m);
+            let n = op.order || Math.round(2 * Math.PI / Math.max(op.angle, 1e-3));
+            let nFold = op.isImproper ? Math.round(2 * Math.PI / Math.max(op.angle, 1e-3)) : n;
+            polygonMarker(nFold, mat(COLORS.rotation, 0.85));
+            if (op.isImproper) {
+                add(new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), mat(0xffffff, 1)));
+            }
+            let r = 1.25;
+            let pts = [];
+            if (!op.isImproper && ti.length() > 1e-4) {
+                // helix: one full turn, advancing |t_intrinsic| per rotation step
+                let pitch = ti.length() * (2 * Math.PI / op.angle) * Math.sign(ti.dot(axis) || 1);
+                let steps = 64;
+                for (let k = 0; k <= steps; k++) {
+                    let phi = 2 * Math.PI * k / steps;
+                    pts.push(pointOnCircle(r, phi, pitch * (k / steps - 0.5)));
+                }
+            } else {
+                // arc over the rotation angle, in the rotation sense about +axis
+                let steps = 32;
+                for (let k = 0; k <= steps; k++) pts.push(pointOnCircle(r, op.angle * k / steps));
+            }
+            curveTube(pts, m);
         }
+
+        this.symElementMesh = group;
+        this.crystal.scene.add(group);
+        this.crystal.needsRender = true;
     }
 
     // ─────────────────────────────────────────────
@@ -1887,10 +2012,12 @@ export class SymmetryVisualizer {
         if (withArrows) {
             // MAIN moving arrow (same color as original native arrows);
             // its position and rotation are set in applyInterpolatedOperation
-            this.mainArrows = new InstancedArrowSet(this.crystal, nAtoms, this.crystal.arrowcolor, 1.0, 'symmetry-main-arrows');
-            // INITIAL and FINAL GHOST ARROWS (black, 0.15 opacity)
-            this.initialGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x000000, 0.15, 'symmetry-ghost-arrow-initial');
-            this.finalGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x000000, 0.15, 'symmetry-ghost-arrow-final');
+            // High-contrast colours while the viewer is open: moving arrows in
+            // a saturated orange, the target (final) ghosts in the same hue so
+            // a match reads as one arrow, the starting ghosts in neutral slate.
+            this.mainArrows = new InstancedArrowSet(this.crystal, nAtoms, SYM_ARROW_COLOR, 1.0, 'symmetry-main-arrows');
+            this.initialGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x334155, 0.3, 'symmetry-ghost-arrow-initial');
+            this.finalGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, SYM_ARROW_COLOR, 0.35, 'symmetry-ghost-arrow-final');
         }
 
         this.currentMapping = this.getAtomMapping(op);
