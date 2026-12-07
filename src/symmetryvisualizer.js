@@ -14,6 +14,97 @@
 import * as THREE from 'three';
 import * as mat from './mat.js';
 import { createCellLineObject } from './viewergeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+/**
+ * A set of arrows drawn as one InstancedMesh (one draw call for the whole set).
+ * Geometry and placement match the former per-atom THREE.Group arrows:
+ * the shaft is centred on the instance origin, the head sits on top of it,
+ * the instance is scaled along y by the arrow length and rotated by `quat`.
+ */
+class InstancedArrowSet {
+    constructor(crystal, count, color, opacity, name) {
+        let arrowGeometry = new THREE.CylinderGeometry(
+            0,
+            crystal.arrowHeadRadiusRatio * crystal.arrowRadius,
+            crystal.arrowLength * crystal.arrowHeadLengthRatio,
+            16, 1, true // openEnded to prevent overlapping caps in transparency
+        );
+        let axisGeometry = new THREE.CylinderGeometry(
+            crystal.arrowRadius,
+            crystal.arrowRadius,
+            crystal.arrowLength,
+            16, 1, true // openEnded to prevent overlapping caps in transparency
+        );
+        let headOffset = (crystal.arrowLength + crystal.arrowLength * crystal.arrowHeadLengthRatio) / 2;
+        arrowGeometry.translate(0, headOffset, 0);
+        let geometry = mergeGeometries([axisGeometry, arrowGeometry]);
+        axisGeometry.dispose();
+        arrowGeometry.dispose();
+
+        let material = new THREE.MeshLambertMaterial({
+            color: color,
+            transparent: opacity < 1.0,
+            opacity: opacity,
+            depthWrite: opacity < 1.0 ? false : true,
+            blending: THREE.NormalBlending
+        });
+
+        this.mesh = new THREE.InstancedMesh(geometry, material, Math.max(count, 1));
+        this.mesh.name = name;
+        this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        this.mesh.frustumCulled = false;
+        this.count = count;
+        this.quats = [];
+        this.dummy = new THREE.Object3D();
+        for (let i = 0; i < this.mesh.count; i++) {
+            this.quats.push(new THREE.Quaternion());
+            this.hide(i);
+        }
+    }
+
+    /** Place arrow i: centre position, orientation and length (y scale). */
+    setArrow(i, position, quat, length) {
+        if (i >= this.count) return;
+        this.quats[i].copy(quat);
+        this.setPositionAndLength(i, position, length);
+    }
+
+    /** Move/rescale arrow i keeping its last orientation. */
+    setPositionAndLength(i, position, length) {
+        if (i >= this.count) return;
+        this.dummy.position.copy(position);
+        this.dummy.quaternion.copy(this.quats[i]);
+        this.dummy.scale.set(1, length, 1);
+        this.dummy.updateMatrix();
+        this.mesh.setMatrixAt(i, this.dummy.matrix);
+    }
+
+    /** Hide arrow i (zero length, as the per-object arrows used scale.y = 0). */
+    hide(i) {
+        this.dummy.position.set(0, 0, 0);
+        this.dummy.quaternion.identity();
+        this.dummy.scale.set(1, 0, 1);
+        this.dummy.updateMatrix();
+        this.mesh.setMatrixAt(i, this.dummy.matrix);
+    }
+
+    commit() {
+        this.mesh.instanceMatrix.needsUpdate = true;
+    }
+}
+
+/** Build one InstancedMesh holding a static list of transforms. */
+function createStaticInstancedMesh(geometry, material, matrices, name) {
+    let mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
+    for (let i = 0; i < matrices.length; i++) {
+        mesh.setMatrixAt(i, matrices[i]);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.frustumCulled = false;
+    mesh.name = name;
+    return mesh;
+}
 
 export class SymmetryVisualizer {
 
@@ -383,6 +474,12 @@ export class SymmetryVisualizer {
 
         // Reset atom positions to equilibrium
         this.resetAtomPositions();
+
+        // Re-sync atoms, bonds and native arrows with the current vibration phase
+        // (needed when the animation is paused, since render() then skips it)
+        if (typeof this.crystal.updateDynamicTransforms === 'function') {
+            this.crystal.updateDynamicTransforms();
+        }
 
         // Hide UI panel
         if (this.panelEl) this.panelEl.hide();
@@ -1193,7 +1290,7 @@ export class SymmetryVisualizer {
             }
 
             // Update main moving arrow if exists
-            if (this.mainArrows && this.mainArrows[i] && this.crystal.arrows) {
+            if (this.mainArrows && this.crystal.arrows && this.crystal.vibrationComponents && this.crystal.vibrationComponents[i]) {
                 let vibrations = this.crystal.vibrationComponents[i];
                 let snapTime = (typeof this.crystal.symmetryPhaseSnap === 'number') ? this.crystal.symmetryPhaseSnap : 0;
                 let snapAngle = snapTime * 2.0 * Math.PI;
@@ -1228,15 +1325,14 @@ export class SymmetryVisualizer {
                     let ny = v_interp.y / vlength;
                     let nz = v_interp.z / vlength;
                     
-                    this.mainArrows[i].position.set(
+                    let arrowQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), v_interp.normalize());
+                    this.mainArrows.setArrow(i, new THREE.Vector3(
                         newPos.x + nx * halfVisual,
                         newPos.y + ny * halfVisual,
                         newPos.z + nz * halfVisual
-                    );
-                    this.mainArrows[i].scale.y = vlength * this.crystal.arrowScale;
-                    this.mainArrows[i].quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), v_interp.normalize());
+                    ), arrowQuat, vlength * this.crystal.arrowScale);
                 } else {
-                    this.mainArrows[i].scale.y = 0;
+                    this.mainArrows.hide(i);
                 }
 
                 // Update ghost arrows position offset and scale dynamically if arrow scale changes
@@ -1247,19 +1343,18 @@ export class SymmetryVisualizer {
                     let nyO = v_orig.y / origLength;
                     let nzO = v_orig.z / origLength;
                     
-                    if (this.initialGhostArrows && this.initialGhostArrows[i]) {
-                        this.initialGhostArrows[i].scale.y = origLength * this.crystal.arrowScale;
-                        this.initialGhostArrows[i].position.set(
+                    if (this.initialGhostArrows) {
+                        this.initialGhostArrows.setPositionAndLength(i, new THREE.Vector3(
                             eqPos.x + nxO * origHalfVisual,
                             eqPos.y + nyO * origHalfVisual,
                             eqPos.z + nzO * origHalfVisual
-                        );
+                        ), origLength * this.crystal.arrowScale);
                     }
                 } else {
-                    if (this.initialGhostArrows && this.initialGhostArrows[i]) this.initialGhostArrows[i].scale.y = 0;
+                    if (this.initialGhostArrows) this.initialGhostArrows.hide(i);
                 }
 
-                if (this.finalGhostArrows && this.finalGhostArrows[i]) {
+                if (this.finalGhostArrows) {
                     let j = (this.currentMapping && this.currentMapping[i] !== undefined) ? this.currentMapping[i] : undefined;
                     
                     // Use ADAPTED vibration components so degenerate bands scale cleanly
@@ -1279,7 +1374,6 @@ export class SymmetryVisualizer {
                         let nz_j = vz_j / vlength_j;
                         let halfVisual_j = vlength_j * this.crystal.arrowScale * 0.5;
 
-                        this.finalGhostArrows[i].scale.y = vlength_j * this.crystal.arrowScale;
                         // finalPos was already calculated, but we must re-calculate it to set position correctly
                         let truePos = new THREE.Vector3().copy(eqPos).add(center);
                         let R = op.R_cart;
@@ -1289,13 +1383,13 @@ export class SymmetryVisualizer {
                         let targetZ = R[2][0]*truePos.x + R[2][1]*truePos.y + R[2][2]*truePos.z + t[2];
                         let finalPos = new THREE.Vector3(targetX, targetY, targetZ).sub(center);
                         
-                        this.finalGhostArrows[i].position.set(
+                        this.finalGhostArrows.setPositionAndLength(i, new THREE.Vector3(
                             finalPos.x + nx_j * halfVisual_j,
                             finalPos.y + ny_j * halfVisual_j,
                             finalPos.z + nz_j * halfVisual_j
-                        );
+                        ), vlength_j * this.crystal.arrowScale);
                     } else {
-                        this.finalGhostArrows[i].scale.y = 0;
+                        this.finalGhostArrows.hide(i);
                     }
                 }
             }
@@ -1304,6 +1398,9 @@ export class SymmetryVisualizer {
         // Mark all instanced meshes as needing update
         for (let i = 0; i < this.crystal.atommeshes.length; i++) {
             this.crystal.atommeshes[i].instanceMatrix.needsUpdate = true;
+        }
+        for (let set of [this.mainArrows, this.initialGhostArrows, this.finalGhostArrows]) {
+            if (set) set.commit();
         }
 
         // Update bonds
@@ -1360,29 +1457,20 @@ export class SymmetryVisualizer {
             let yAxis = new THREE.Vector3(0, 1, 0);
             quaternion.setFromUnitVectors(yAxis, direction);
 
-            if (this.crystal.bondColorByAtom && this.crystal.splitBondObjects && this.crystal.splitBondObjects.length) {
-                let offset = direction.clone().multiplyScalar(lengthNow * 0.25);
-                let bondPair = this.crystal.splitBondObjects[i];
-                if (bondPair && bondPair.meshA && bondPair.meshB) {
-                    bondPair.meshA.position.copy(midpoint).sub(offset);
-                    bondPair.meshB.position.copy(midpoint).add(offset);
-                    bondPair.meshA.setRotationFromQuaternion(quaternion);
-                    bondPair.meshB.setRotationFromQuaternion(quaternion);
-                    bondPair.meshA.scale.set(1, lengthNow * 0.5, 1);
-                    bondPair.meshB.scale.set(1, lengthNow * 0.5, 1);
-                }
-            } else if (this.crystal.bondColorByAtom && this.crystal.bondmeshes && this.crystal.bondmeshes.length >= 2) {
+            if (this.crystal.bondColorByAtom && this.crystal.bondmesh) {
+                // Per-atom colours: one instanced mesh, instance 2*i is the half
+                // next to atom a and 2*i+1 the half next to atom b.
                 let offset = direction.clone().multiplyScalar(lengthNow * 0.25);
                 this.crystal.instanceDummy.quaternion.copy(quaternion);
                 this.crystal.instanceDummy.scale.set(1, lengthNow * 0.5, 1);
 
                 this.crystal.instanceDummy.position.copy(midpoint).sub(offset);
                 this.crystal.instanceDummy.updateMatrix();
-                this.crystal.bondmeshes[0].setMatrixAt(i, this.crystal.instanceDummy.matrix);
+                this.crystal.bondmesh.setMatrixAt(2 * i, this.crystal.instanceDummy.matrix);
 
                 this.crystal.instanceDummy.position.copy(midpoint).add(offset);
                 this.crystal.instanceDummy.updateMatrix();
-                this.crystal.bondmeshes[1].setMatrixAt(i, this.crystal.instanceDummy.matrix);
+                this.crystal.bondmesh.setMatrixAt(2 * i + 1, this.crystal.instanceDummy.matrix);
             } else if (this.crystal.bondmesh) {
                 this.crystal.instanceDummy.position.copy(midpoint);
                 this.crystal.instanceDummy.quaternion.copy(quaternion);
@@ -1456,47 +1544,6 @@ export class SymmetryVisualizer {
             this.symElementMesh = mesh;
             this.crystal.scene.add(mesh);
         }
-    }
-
-    // ─────────────────────────────────────────────
-    // GHOST LATTICE
-    // ─────────────────────────────────────────────
-
-    /**
-     * Helper to create an arrow mesh (mirroring vibcrystal's style)
-     */
-    createArrowMesh(color, opacity = 1.0) {
-        let arrowGeometry = new THREE.CylinderGeometry(
-            0,
-            this.crystal.arrowHeadRadiusRatio * this.crystal.arrowRadius,
-            this.crystal.arrowLength * this.crystal.arrowHeadLengthRatio,
-            16, 1, true // openEnded to prevent overlapping caps in transparency
-        );
-
-        let axisGeometry = new THREE.CylinderGeometry(
-            this.crystal.arrowRadius,
-            this.crystal.arrowRadius,
-            this.crystal.arrowLength,
-            16, 1, true // openEnded to prevent overlapping caps in transparency
-        );
-
-        let AxisMaterial = new THREE.MeshLambertMaterial({
-            color: color,
-            transparent: opacity < 1.0,
-            opacity: opacity,
-            depthWrite: opacity < 1.0 ? false : true,
-            blending: THREE.NormalBlending
-        });
-
-        let object = new THREE.Group();
-        let axisMesh = new THREE.Mesh(axisGeometry, AxisMaterial);
-        let arrowMesh = new THREE.Mesh(arrowGeometry, AxisMaterial);
-        let length = (this.crystal.arrowLength + this.crystal.arrowLength * this.crystal.arrowHeadLengthRatio) / 2;
-
-        arrowMesh.position.y = length;
-        object.add(axisMesh);
-        object.add(arrowMesh);
-        return object;
     }
 
     // ─────────────────────────────────────────────
@@ -2051,7 +2098,6 @@ export class SymmetryVisualizer {
         let center = this.crystal.geometricCenter;
 
         let sphereGeom = new THREE.SphereGeometry(0.3, 16, 12);
-        let materialCache = {};
 
         // 1. Ghost Atoms at final positions
         let snapTime = (typeof this.crystal.symmetryPhaseSnap === 'number') ? this.crystal.symmetryPhaseSnap : 0;
@@ -2060,9 +2106,21 @@ export class SymmetryVisualizer {
         let snapIm = Math.sin(snapAngle);
         let vec_y = new THREE.Vector3(0, 1, 0);
 
-        this.mainArrows = [];
-        this.initialGhostArrows = [];
-        this.finalGhostArrows = [];
+        let nAtoms = this.crystal.atompos.length;
+        let withArrows = !!(this.crystal.arrows && this.crystal.vibrationComponents);
+
+        // All arrows of one kind are drawn as a single instanced mesh.
+        this.mainArrows = null;
+        this.initialGhostArrows = null;
+        this.finalGhostArrows = null;
+        if (withArrows) {
+            // MAIN moving arrow (same color as original native arrows);
+            // its position and rotation are set in applyInterpolatedOperation
+            this.mainArrows = new InstancedArrowSet(this.crystal, nAtoms, this.crystal.arrowcolor, 1.0, 'symmetry-main-arrows');
+            // INITIAL and FINAL GHOST ARROWS (black, 0.15 opacity)
+            this.initialGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x000000, 0.15, 'symmetry-ghost-arrow-initial');
+            this.finalGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x000000, 0.15, 'symmetry-ghost-arrow-final');
+        }
 
         this.currentMapping = this.getAtomMapping(op);
         
@@ -2070,26 +2128,21 @@ export class SymmetryVisualizer {
         // Compute D-matrix adapted vibrations for the target positions.
         this.currentAdaptedComponents = this.getAdaptedVibrationComponents(op);
 
-        for (let i = 0; i < this.crystal.atompos.length; i++) {
+        // Ghost atom transforms, grouped by atom type (one instanced mesh per type).
+        let ghostAtomMatrices = new Map(); // atomNumber -> { initial: [], final: [] }
+        let dummy = new THREE.Object3D();
+
+        for (let i = 0; i < nAtoms; i++) {
             let eqPos = this.crystal.atompos[i];
             let atomNumber = this.crystal.atomobjects[i].atom_number;
-            
-            if (!materialCache[atomNumber]) {
-                let colorHex = this.crystal.getAtomColorHex(atomNumber);
-                materialCache[atomNumber] = new THREE.MeshLambertMaterial({
-                    color: colorHex,
-                    transparent: true,
-                    opacity: 0.15,
-                    depthWrite: false
-                });
+
+            if (!ghostAtomMatrices.has(atomNumber)) {
+                ghostAtomMatrices.set(atomNumber, { initial: [], final: [] });
             }
+            let group = ghostAtomMatrices.get(atomNumber);
 
             // --- INITIAL GHOST ATOM ---
-            let initialMesh = new THREE.Mesh(sphereGeom, materialCache[atomNumber]);
-            initialMesh.position.copy(eqPos);
-            initialMesh.name = 'symmetry-ghost-initial';
-            this.crystal.scene.add(initialMesh);
-            this.ghostMeshes.push(initialMesh);
+            group.initial.push(new THREE.Matrix4().makeTranslation(eqPos.x, eqPos.y, eqPos.z));
 
             // --- FINAL GHOST ATOM ---
             let truePos = new THREE.Vector3().copy(eqPos).add(center);
@@ -2097,15 +2150,10 @@ export class SymmetryVisualizer {
             let targetY = R[1][0]*truePos.x + R[1][1]*truePos.y + R[1][2]*truePos.z + t[1];
             let targetZ = R[2][0]*truePos.x + R[2][1]*truePos.y + R[2][2]*truePos.z + t[2];
             let finalPos = new THREE.Vector3(targetX, targetY, targetZ).sub(center);
-
-            let finalMesh = new THREE.Mesh(sphereGeom, materialCache[atomNumber]);
-            finalMesh.position.copy(finalPos);
-            finalMesh.name = 'symmetry-ghost-final';
-            this.crystal.scene.add(finalMesh);
-            this.ghostMeshes.push(finalMesh);
+            group.final.push(new THREE.Matrix4().makeTranslation(finalPos.x, finalPos.y, finalPos.z));
 
             // Add arrows if enabled
-            if (this.crystal.arrows && this.crystal.vibrationComponents && this.crystal.vibrationComponents[i]) {
+            if (withArrows && this.crystal.vibrationComponents[i]) {
                 let vibrations = this.crystal.vibrationComponents[i];
                 let vx = snapRe * vibrations[0][0] - snapIm * vibrations[0][1];
                 let vy = snapRe * vibrations[1][0] - snapIm * vibrations[1][1];
@@ -2113,40 +2161,24 @@ export class SymmetryVisualizer {
 
                 let v = new THREE.Vector3(vx, vy, vz);
                 let vlength = v.length(); // normalized (effAmp=1)
-                
-                // MAIN moving arrow (same color as original native arrows)
-                let mainArrow = this.createArrowMesh(this.crystal.arrowcolor, 1.0);
-                this.crystal.scene.add(mainArrow);
-                this.mainArrows.push(mainArrow);
-                // (position and rotation for mainArrow are set in applyInterpolatedOperation)
-
                 let halfVisual = vlength * this.crystal.arrowScale * 0.5;
 
-                // INITIAL GHOST ARROW (black, 0.15 opacity)
-                let initialGhostArrow = this.createArrowMesh(0x000000, 0.15);
+                // INITIAL GHOST ARROW
                 if (vlength > 1e-10) {
                     let nx = vx / vlength;
                     let ny = vy / vlength;
                     let nz = vz / vlength;
-                    initialGhostArrow.position.set(
+                    let quat = new THREE.Quaternion().setFromUnitVectors(vec_y, v.normalize());
+                    this.initialGhostArrows.setArrow(i, new THREE.Vector3(
                         eqPos.x + nx * halfVisual,
                         eqPos.y + ny * halfVisual,
                         eqPos.z + nz * halfVisual
-                    );
-                    initialGhostArrow.scale.y = vlength * this.crystal.arrowScale;
-                    initialGhostArrow.quaternion.setFromUnitVectors(vec_y, v.normalize());
+                    ), quat, vlength * this.crystal.arrowScale);
                 } else {
-                    initialGhostArrow.scale.y = 0;
+                    this.initialGhostArrows.hide(i);
                 }
-                initialGhostArrow.name = 'symmetry-ghost-arrow-initial';
-                this.crystal.scene.add(initialGhostArrow);
-                this.ghostMeshes.push(initialGhostArrow);
-                if (!this.initialGhostArrows) this.initialGhostArrows = [];
-                this.initialGhostArrows.push(initialGhostArrow);
 
-                // FINAL GHOST ARROW (black, 0.15 opacity)
-                let finalGhostArrow = this.createArrowMesh(0x000000, 0.15);
-                
+                // FINAL GHOST ARROW
                 // Get atom j that atom i maps to
                 let j = (this.currentMapping && this.currentMapping[i] !== undefined) ? this.currentMapping[i] : undefined;
                 
@@ -2166,25 +2198,45 @@ export class SymmetryVisualizer {
                     let nx_j = vx_j / vlength_j;
                     let ny_j = vy_j / vlength_j;
                     let nz_j = vz_j / vlength_j;
-                    finalGhostArrow.position.set(
+                    let quat_j = new THREE.Quaternion().setFromUnitVectors(vec_y, v_j.normalize());
+                    this.finalGhostArrows.setArrow(i, new THREE.Vector3(
                         finalPos.x + nx_j * halfVisual_j,
                         finalPos.y + ny_j * halfVisual_j,
                         finalPos.z + nz_j * halfVisual_j
-                    );
-                    finalGhostArrow.scale.y = vlength_j * this.crystal.arrowScale;
-                    finalGhostArrow.quaternion.setFromUnitVectors(vec_y, v_j.normalize());
+                    ), quat_j, vlength_j * this.crystal.arrowScale);
                 } else {
-                    finalGhostArrow.scale.y = 0;
+                    this.finalGhostArrows.hide(i);
                 }
-                finalGhostArrow.name = 'symmetry-ghost-arrow-final';
-                this.crystal.scene.add(finalGhostArrow);
-                this.ghostMeshes.push(finalGhostArrow);
-                if (!this.finalGhostArrows) this.finalGhostArrows = [];
-                this.finalGhostArrows.push(finalGhostArrow);
             }
         }
 
-        // 2. Ghost Bonds at initial and final positions
+        // Ghost atom meshes: one per atom type and per state (initial / final).
+        ghostAtomMatrices.forEach((group, atomNumber) => {
+            let material = new THREE.MeshLambertMaterial({
+                color: this.crystal.getAtomColorHex(atomNumber),
+                transparent: true,
+                opacity: 0.15,
+                depthWrite: false
+            });
+            let initialMesh = createStaticInstancedMesh(sphereGeom, material, group.initial, 'symmetry-ghost-initial');
+            let finalMesh = createStaticInstancedMesh(sphereGeom, material, group.final, 'symmetry-ghost-final');
+            this.crystal.scene.add(initialMesh);
+            this.crystal.scene.add(finalMesh);
+            this.ghostMeshes.push(initialMesh);
+            this.ghostMeshes.push(finalMesh);
+        });
+
+        if (withArrows) {
+            for (let set of [this.initialGhostArrows, this.finalGhostArrows]) {
+                set.commit();
+                this.crystal.scene.add(set.mesh);
+                this.ghostMeshes.push(set.mesh);
+            }
+            this.mainArrows.commit();
+            this.crystal.scene.add(this.mainArrows.mesh);
+        }
+
+        // 2. Ghost Bonds at initial and final positions (one instanced mesh)
         if (this.crystal.bonds && this.crystal.bonds.length > 0) {
             let bondMat = new THREE.MeshLambertMaterial({
                 color: 0x666666,
@@ -2194,32 +2246,38 @@ export class SymmetryVisualizer {
             });
             let bondGeom = new THREE.CylinderGeometry(0.06, 0.06, 1, 6);
             let yAxis = new THREE.Vector3(0, 1, 0);
+            let bondMatrices = [];
+
+            // Map each atom position object to its index (bonds reference atom.position)
+            let atomIndexByPosition = new Map();
+            this.crystal.atomobjects.forEach((atom, index) => atomIndexByPosition.set(atom.position, index));
+
+            let addBondMatrix = (start, end) => {
+                let mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+                let dir = new THREE.Vector3().subVectors(end, start);
+                let len = dir.length();
+                dir.normalize();
+                dummy.position.copy(mid);
+                dummy.scale.set(1, len, 1);
+                dummy.quaternion.setFromUnitVectors(yAxis, dir);
+                dummy.updateMatrix();
+                bondMatrices.push(dummy.matrix.clone());
+            };
 
             for (let i = 0; i < this.crystal.bonds.length; i++) {
                 let bond = this.crystal.bonds[i];
                 if (!bond.a || !bond.b) continue;
 
                 // Find equilibrium positions for this bond by matching the position object reference
-                let aIndex = this.crystal.atomobjects.findIndex(atom => atom.position === bond.a);
-                let bIndex = this.crystal.atomobjects.findIndex(atom => atom.position === bond.b);
+                let aIndex = atomIndexByPosition.has(bond.a) ? atomIndexByPosition.get(bond.a) : -1;
+                let bIndex = atomIndexByPosition.has(bond.b) ? atomIndexByPosition.get(bond.b) : -1;
                 if (aIndex < 0 || bIndex < 0) continue;
 
                 let eqA = this.crystal.atompos[aIndex];
                 let eqB = this.crystal.atompos[bIndex];
 
                 // INITIAL GHOST BOND
-                let initialMidpoint = new THREE.Vector3().addVectors(eqA, eqB).multiplyScalar(0.5);
-                let initialDir = new THREE.Vector3().subVectors(eqB, eqA);
-                let initialLen = initialDir.length();
-                initialDir.normalize();
-
-                let initialBondMesh = new THREE.Mesh(bondGeom, bondMat);
-                initialBondMesh.position.copy(initialMidpoint);
-                initialBondMesh.scale.set(1, initialLen, 1);
-                initialBondMesh.quaternion.setFromUnitVectors(yAxis, initialDir);
-                initialBondMesh.name = 'symmetry-ghost-bond';
-                this.crystal.scene.add(initialBondMesh);
-                this.ghostMeshes.push(initialBondMesh);
+                addBondMatrix(eqA, eqB);
 
                 // Transform endpoints for FINAL GHOST BOND
                 let trueA = new THREE.Vector3().copy(eqA).add(center);
@@ -2234,18 +2292,16 @@ export class SymmetryVisualizer {
                 let targetBZ = R[2][0]*trueB.x + R[2][1]*trueB.y + R[2][2]*trueB.z + t[2];
                 let finalB = new THREE.Vector3(targetBX, targetBY, targetBZ).sub(center);
 
-                let midpoint = new THREE.Vector3().addVectors(finalA, finalB).multiplyScalar(0.5);
-                let dir = new THREE.Vector3().subVectors(finalB, finalA);
-                let len = dir.length();
-                dir.normalize();
+                addBondMatrix(finalA, finalB);
+            }
 
-                let finalBondMesh = new THREE.Mesh(bondGeom, bondMat);
-                finalBondMesh.position.copy(midpoint);
-                finalBondMesh.scale.set(1, len, 1);
-                finalBondMesh.quaternion.setFromUnitVectors(yAxis, dir);
-                finalBondMesh.name = 'symmetry-ghost-bond';
-                this.crystal.scene.add(finalBondMesh);
-                this.ghostMeshes.push(finalBondMesh);
+            if (bondMatrices.length > 0) {
+                let bondMesh = createStaticInstancedMesh(bondGeom, bondMat, bondMatrices, 'symmetry-ghost-bond');
+                this.crystal.scene.add(bondMesh);
+                this.ghostMeshes.push(bondMesh);
+            } else {
+                bondGeom.dispose();
+                bondMat.dispose();
             }
         }
 
@@ -2264,25 +2320,28 @@ export class SymmetryVisualizer {
     }
 
     removeGhostLattice() {
-        for (let mesh of this.ghostMeshes) {
+        // Geometries and materials can be shared between meshes (e.g. the
+        // initial and final ghost atoms of one type): dispose each only once.
+        let disposed = new Set();
+        let disposeOnce = (resource) => {
+            if (resource && !disposed.has(resource)) {
+                disposed.add(resource);
+                resource.dispose();
+            }
+        };
+        let meshes = this.ghostMeshes.slice();
+        if (this.mainArrows) meshes.push(this.mainArrows.mesh);
+        for (let mesh of meshes) {
             this.crystal.scene.remove(mesh);
             mesh.traverse((child) => {
-                if (child.geometry) child.geometry.dispose();
-                if (child.material) child.material.dispose();
+                disposeOnce(child.geometry);
+                disposeOnce(child.material);
             });
         }
         this.ghostMeshes = [];
-
-        if (this.mainArrows) {
-            for (let mesh of this.mainArrows) {
-                this.crystal.scene.remove(mesh);
-                mesh.traverse((child) => {
-                    if (child.geometry) child.geometry.dispose();
-                    if (child.material) child.material.dispose();
-                });
-            }
-            this.mainArrows = [];
-        }
+        this.mainArrows = null;
+        this.initialGhostArrows = null;
+        this.finalGhostArrows = null;
     }
 
     // ─────────────────────────────────────────────

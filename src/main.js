@@ -150,8 +150,8 @@ v.update = function(phononweb) {
     // Copy necessary properties and update
     refV.shading = v.shading;
     refV.lines = v.lines;
+    refV.amplitude = 0; // static (set before update so the first frame is already static)
     refV.update(phononweb);
-    refV.amplitude = 0; // static
     symViz.createReferenceAxesAndPlanes();
 };
 // Deactivate symmetry animator when material changes
