@@ -343,18 +343,14 @@
                         <label for="heatmap_property" class="plot-properties-label">Properties</label>
                         <select id="heatmap_property">
                             <option value="none">Frequency only</option>
-                            <option value="cycloidicity_x">Cycloidicity Cx</option>
-                            <option value="cycloidicity_y">Cycloidicity Cy</option>
-                            <option value="cycloidicity_z">Cycloidicity Cz</option>
-                            <option value="angular_momentum_x">Angular Momentum Jx</option>
-                            <option value="angular_momentum_y">Angular Momentum Jy</option>
-                            <option value="angular_momentum_z">Angular Momentum Jz</option>
-                            <option value="pam_total_uncompensated">Total PAM (Exact Quantized Natively)</option>
-                            <option value="pam_total_compensated">Total PAM (Artificial Drift - Deprecated)</option>
-                            <option value="helicity">Helicity</option>
-                            <option value="magnetic_moment_x">Magnetic Moment Mx</option>
-                            <option value="magnetic_moment_y">Magnetic Moment My</option>
-                            <option value="magnetic_moment_z">Magnetic Moment Mz</option>
+                            <option value="angular_momentum_x">Angular momentum Jx (ħ)</option>
+                            <option value="angular_momentum_y">Angular momentum Jy (ħ)</option>
+                            <option value="angular_momentum_z">Angular momentum Jz (ħ)</option>
+                            <option value="helicity">Helicity J·q̂ (ħ)</option>
+                            <option value="cycloidicity_x">Cycloidicity (q̂×J)x (ħ)</option>
+                            <option value="cycloidicity_y">Cycloidicity (q̂×J)y (ħ)</option>
+                            <option value="cycloidicity_z">Cycloidicity (q̂×J)z (ħ)</option>
+                            <option value="pam">Pseudo-angular momentum m (mod n)</option>
                         </select>
                     </div>
                     <div id="heatmap_colorbar" style="width: 100%; min-width: 180px; display: none;"></div>

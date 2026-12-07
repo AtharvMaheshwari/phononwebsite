@@ -12,6 +12,7 @@ import * as mat from './mat.js';
 import * as utils from './utils.js';
 import { atomColorHexToCss, getAtomBadgeTextColor } from './atomcolors.js';
 import { renderLatticeTable, renderAtomPositionsTable } from './structureinfo.js';
+import { pamColor, PAM_UNDEFINED_COLOR } from './phononhighcharts.js';
 
 export class PhononWebpage {
 
@@ -256,50 +257,37 @@ export class PhononWebpage {
         labels.style.fontSize = '12px';
         labels.style.marginTop = '2px';
         
-        if (property.includes('pam')) {
-            let pamColors = [
-                '#909090', // 0.0: Gray
-                '#cf8748', // 0.5: Soft Orange
-                '#c6ab24', // 1.0: Mustard Yellow
-                '#5aab5a', // 1.5: Soft Green
-                '#3675cf', // 2.0: Soft Blue
-                '#8751b4', // 2.5: Soft Purple
-                '#c63f3f', // 3.0: Soft Red
-                '#876c87', // 3.5: Soft Mauve
-                '#909090', // 4.0: Gray (was Soft Cyan)
-                '#5a87b4', // 4.5: Soft Blue
-                '#b448b4', // 5.0: Soft Magenta
-                '#756cc6', // 5.5: Soft Periwinkle
-                '#24a2a2'  // 6.0: Soft Cyan
-            ];
-            let maxInt = Math.max(0, Math.round(max));
-            if (maxInt === 0) maxInt = 1;
-            
-            let gradientStr = 'linear-gradient(to right';
-            let numSteps = maxInt * 2;
-            for (let i = 0; i <= numSteps; i++) {
-                let pct = (i / numSteps) * 100;
-                let color = pamColors[i % pamColors.length];
-                gradientStr += `, ${color} ${pct}%`;
-            }
-            gradientStr += ')';
-            bar.style.background = gradientStr;
-            
-            for (let i = 0; i <= maxInt; i++) {
-                let lbl = document.createElement('span');
-                lbl.innerText = i;
-                if (i === 0) {
-                    lbl.style.textAlign = 'left';
-                    lbl.style.flex = '0 0 auto';
-                } else if (i === maxInt) {
-                    lbl.style.textAlign = 'right';
-                    lbl.style.flex = '0 0 auto';
-                } else {
-                    lbl.style.textAlign = 'center';
-                    lbl.style.flex = '1';
-                }
-                labels.appendChild(lbl);
-            }
+        if (property === 'pam') {
+            // discrete legend: one swatch per value of m, plus "no rotation axis"
+            let orders = (this.dispersion && this.dispersion.heatmapRange && this.dispersion.heatmapRange.orders) || [];
+            let nMax = orders.length ? Math.max(...orders) : 1;
+            bar.style.border = 'none';
+            bar.style.height = 'auto';
+            bar.style.display = 'flex';
+            bar.style.flexWrap = 'wrap';
+            bar.style.gap = '6px';
+            bar.style.fontSize = '12px';
+            let swatch = (color, text) => {
+                let item = document.createElement('span');
+                item.style.display = 'inline-flex';
+                item.style.alignItems = 'center';
+                item.style.gap = '3px';
+                let box = document.createElement('span');
+                box.style.display = 'inline-block';
+                box.style.width = '14px';
+                box.style.height = '8px';
+                box.style.background = color;
+                item.appendChild(box);
+                item.appendChild(document.createTextNode(text));
+                bar.appendChild(item);
+            };
+            for (let m = 0; m < nMax; m++) swatch(pamColor(m), `m=${m}`);
+            swatch(PAM_UNDEFINED_COLOR, 'no axis');
+            let note = document.createElement('span');
+            note.innerText = orders.length
+                ? `axis order n along the path: ${orders.join(', ')} (m is defined mod n)`
+                : 'no rotation axis along this path';
+            labels.appendChild(note);
         } else {
             bar.style.background = 'linear-gradient(to right, #0000ff 0%, #c8c8c8 50%, #ff0000 100%)';
             
@@ -802,17 +790,18 @@ export class PhononWebpage {
             propVal = this.dispersion.getHeatmapValue(this.phonon, propName, this.k, this.n);
         }
         
-        if (propVal !== null) {
+        if (propVal === null && propName === 'pam' && this.phonon.pam) {
+            propRow.style.display = 'inline';
+            propLabel.innerText = propSelector.options[propSelector.selectedIndex].text + ':';
+            propValEl.innerText = 'undefined (no rotation axis leaves q invariant)';
+        } else if (propVal !== null) {
             propRow.style.display = 'inline';
             propLabel.innerText = propSelector.options[propSelector.selectedIndex].text + ':';
             
             if (typeof propVal === 'number') {
-                if (propName.includes('pam')) {
-                    let maxPam = (this.dispersion && this.dispersion.heatmapRange) ? this.dispersion.heatmapRange.max : 4.0;
-                    let n_fold = Math.max(1, Math.round(maxPam));
-                    let dispVal = Math.abs(propVal) % n_fold;
-                    if (Math.abs(dispVal - n_fold) < 1e-4) dispVal = 0.0;
-                    propValEl.innerText = Math.round(dispVal * 1000) / 1000;
+                if (propName === 'pam') {
+                    let order = this.phonon.pam_order ? this.phonon.pam_order[this.k] : null;
+                    propValEl.innerText = `${propVal} (mod ${order})`;
                 } else {
                     propValEl.innerText = Math.round(propVal * 1000) / 1000;
                 }

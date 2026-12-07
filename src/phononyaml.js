@@ -1,6 +1,7 @@
 import * as atomic_data from './atomic_data.js';
 import * as utils from './utils.js';
 import * as mat from './mat.js';
+import { computeEigenvectorProperties } from './phonon_properties.js';
 
 var thz2ev = 33.35641;
 
@@ -62,16 +63,8 @@ export class PhononYaml {
         let phononyaml = jsyaml.load(string);
         this.getFromYaml(phononyaml);
         
-        try {
-            let symmetry = await import('./symmetry.js');
-            await symmetry.computeSymmetry(this);
-            
-            // Note: If you want to compute chiral/PAM properties on the fly for YAML as well,
-            // you can do it here by importing phonon_properties.js
-        } catch (e) {
-            console.error("Failed to compute symmetry for YAML:", e);
-        }
-        
+        await computeEigenvectorProperties(this);
+
         callback();
     }
 

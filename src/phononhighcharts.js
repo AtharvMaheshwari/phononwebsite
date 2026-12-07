@@ -1,3 +1,12 @@
+// Categorical colours for the pseudo-angular momentum m = 0..5 (m is an
+// integer modulo the axis order n <= 6). null = no rotation symmetry at this q.
+export const PAM_PALETTE = ['#7f7f7f', '#d62728', '#1f77b4', '#9467bd', '#2ca02c', '#ff7f0e'];
+export const PAM_UNDEFINED_COLOR = '#d9d9d9';
+export function pamColor(m) {
+    if (m === null || m === undefined || !Number.isFinite(m)) return PAM_UNDEFINED_COLOR;
+    return PAM_PALETTE[((Math.round(m) % 6) + 6) % 6];
+}
+
 
 export class PhononHighcharts {
 
@@ -311,9 +320,10 @@ export class PhononHighcharts {
         }
         if (min === Infinity) return {min: -1, max: 1};
         
-        if (property && property.includes('pam')) {
-            if (max === min) max = min + 1;
-            return {min: 0, max: max};
+        if (property === 'pam') {
+            // categorical: the range is the set of axis orders n along the path
+            let orders = [...new Set((phonon.pam_order || []).filter(x => x))].sort((a, b) => a - b);
+            return { min: 0, max: orders.length ? Math.max(...orders) - 1 : 0, orders };
         }
         
         // Zero-center the heatmap
@@ -325,41 +335,8 @@ export class PhononHighcharts {
     valueToColor(value, min, max, propertyName = null) {
         if (!Number.isFinite(value)) return '#888888';
         
-        if (propertyName && propertyName.includes('pam')) {
-            let pamColors = [
-                [144, 144, 144], // 0.0: Gray
-                [207, 135, 72],  // 0.5: Soft Orange
-                [198, 171, 36],  // 1.0: Mustard Yellow
-                [90, 171, 90],   // 1.5: Soft Green
-                [54, 117, 207],  // 2.0: Soft Blue
-                [135, 81, 180],  // 2.5: Soft Purple
-                [198, 63, 63],   // 3.0: Soft Red
-                [135, 108, 135], // 3.5: Soft Mauve
-                [36, 162, 162],  // 4.0: Soft Cyan
-                [90, 135, 180],  // 4.5: Soft Blue
-                [180, 72, 180],  // 5.0: Soft Magenta
-                [117, 108, 198], // 5.5: Soft Periwinkle
-                [36, 162, 162],  // 6.0: Soft Cyan
-            ];
-            
-            let n_fold = Math.max(1, Math.round(max));
-            let v = Math.abs(value) % n_fold;
-            if (v < 0) v += n_fold;
-            
-            let scaled_v = v * 2.0;
-            let idx1 = Math.floor(scaled_v);
-            let idx2 = idx1 + 1;
-            let frac = scaled_v - idx1;
-            
-            let numSteps = n_fold * 2;
-            let c1 = pamColors[idx1 % pamColors.length];
-            let c2 = pamColors[(idx1 + 1 === numSteps) ? 0 : (idx2 % pamColors.length)];
-            
-            let r = Math.round(c1[0] + (c2[0] - c1[0]) * frac);
-            let g = Math.round(c1[1] + (c2[1] - c1[1]) * frac);
-            let b = Math.round(c1[2] + (c2[2] - c1[2]) * frac);
-            
-            return '#' + r.toString(16).padStart(2, '0') + g.toString(16).padStart(2, '0') + b.toString(16).padStart(2, '0');
+        if (propertyName === 'pam') {
+            return pamColor(value);
         }
 
         let norm = (max === min) ? 0.5 : (value - min) / (max - min);
@@ -988,23 +965,39 @@ export class PhononHighcharts {
                             ]);
                         }
                     } else if (drawHeatmap) {
+                        let discrete = this.heatmapProperty === 'pam';
+                        let addPiece = (color, p0, p1) => {
+                            let bucketKey = 'heatmap_' + color;
+                            if (!bucketCache[bucketKey]) {
+                                bucketCache[bucketKey] = { color: color, lineWidth: 4, isHeatmapSeries: true, segments: [] };
+                            }
+                            bucketCache[bucketKey].segments.push([p0, p1]);
+                        };
                         for (let k=segmentStart; k<segmentEnd - 1; k++) {
                             let val0 = this.getHeatmapValue(phonon, this.heatmapProperty, k, n);
                             let val1 = this.getHeatmapValue(phonon, this.heatmapProperty, k + 1, n);
+                            let p0 = [dists[k], eival[k][n]];
+                            let p1 = [dists[k + 1], eival[k + 1][n]];
+                            if (discrete) {
+                                // integer labels must not be averaged: each half of the
+                                // piece takes the colour of its own end point
+                                let c0 = this.valueToColor(val0, 0, 0, 'pam');
+                                let c1 = this.valueToColor(val1, 0, 0, 'pam');
+                                if (c0 === c1) {
+                                    addPiece(c0, p0, p1);
+                                } else {
+                                    let mid = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2];
+                                    addPiece(c0, p0, mid);
+                                    addPiece(c1, mid, p1);
+                                }
+                                continue;
+                            }
                             let color = '#aaaaaa';
                             if (val0 !== null && val1 !== null) {
                                 let avgVal = (val0 + val1) / 2;
                                 color = this.valueToColor(avgVal, this.heatmapRange.min, this.heatmapRange.max, this.heatmapProperty);
                             }
-                            
-                            let bucketKey = 'heatmap_' + color;
-                            if (!bucketCache[bucketKey]) {
-                                bucketCache[bucketKey] = { color: color, lineWidth: 4, isHeatmapSeries: true, segments: [] };
-                            }
-                            bucketCache[bucketKey].segments.push([
-                                [dists[k], eival[k][n]],
-                                [dists[k + 1], eival[k + 1][n]]
-                            ]);
+                            addPiece(color, p0, p1);
                         }
                     }
                 }

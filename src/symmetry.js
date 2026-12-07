@@ -1,5 +1,6 @@
 import spglibFactory from './spglib.js';
 import * as mat from './mat.js';
+import { symmetrySegments } from './phonon_physics.js';
 
 let spglibInstance = null;
 let spglibPromise = null;
@@ -82,22 +83,22 @@ export async function computeSymmetry(phonon) {
     spglib._free(rot_ptr);
     spglib._free(trans_ptr);
     
-    // Now we must find the little group for each segment!
+    // Little group of every straight segment of the path. Segments are cut at
+    // line breaks AND at high-symmetry points (symmetrySegments), the same
+    // segmentation the PAM calculation uses, so segment_point_groups[i]
+    // describes phonon.symmetry_segments[i].
     let segment_point_groups = [];
-    let line_breaks = phonon.line_breaks || [[0, phonon.kpoints.length]];
-    
-    for (let i=0; i<line_breaks.length; i++) {
-        let start = line_breaks[i][0];
-        let end = line_breaks[i][1];
-        if (start === undefined || end === undefined) continue;
-        
-        // Find segment little group from midpoint
-        let mid_idx = Math.floor((start + end) / 2);
-        if (mid_idx === start && end > start) {
-            mid_idx = start + 1; // force it to be inside the segment
-        }
-        if (mid_idx >= phonon.kpoints.length) mid_idx = phonon.kpoints.length - 1;
-        
+    let segments = symmetrySegments(phonon);
+    phonon.symmetry_segments = segments;
+
+    for (let i=0; i<segments.length; i++) {
+        let start = segments[i][0];
+        let end = segments[i][1];
+
+        // a point strictly inside the segment has exactly the little group of the line
+        let mid_idx = Math.floor((start + end - 1) / 2);
+        if (mid_idx === start && end - start > 2) mid_idx = start + 1;
+
         let q_mid = phonon.kpoints[mid_idx];
         
         let lg_rotations = [];

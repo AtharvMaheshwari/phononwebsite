@@ -12,9 +12,6 @@ from phononweb.units import ang2bohr, bohr_angstroem, hartree_cm1, eV, Bohr, che
 from phononweb.lattice import red_car, car_red, rec_lat
 from phononweb.jsonencoder import JsonEncoder
 from phononweb.utils import estimate_band_connection, open_file_phononwebsite
-from phononweb.chirality import compute_chiral_properties
-from phononweb.sym_using_spglib import get_crystal_symmetry, get_symmetry_labels_for_path
-from phononweb.pam import compute_pam_properties
 
 class Phonon():
     """ 
@@ -234,10 +231,12 @@ class Phonon():
             self.get_highsym_qpts()
 
         red_pos = red_car(self.pos,self.cell)
-        
-        # Compute chiral properties
-        chiral_props = compute_chiral_properties(self)
-        
+
+        # Angular momentum, helicity, cycloidicity, PAM and the symmetry of the
+        # path are computed by the website itself (src/phonon_properties.js),
+        # so they are not stored here. phononweb.pam / phononweb.chirality are
+        # reference implementations used by the tests to validate the website.
+
         #create the datastructure to be put on the json file
         data = {"name":         self.name,             # name of the material on the website
                 "natoms":       self.natoms,           # number of atoms
@@ -253,29 +252,6 @@ class Phonon():
                 "distances":    self.distances,        # list distances between the qpoints 
                 "highsym_qpts": self.highsym_qpts,     # list of high symmetry qpoints
                 "vectors":      self.eigenvectors}     # eigenvectors
-
-        # Add computed properties to the JSON output
-        data.update(chiral_props)
-        
-        # Add PAM values
-        try:
-            pam_props = compute_pam_properties(self)
-            data.update(pam_props)
-        except Exception as e:
-            print(f"Warning: could not compute PAM values: {e}")
-
-        # Add symmetry labels for high-symmetry points and path segments
-        try:
-            sym_cell = (np.array(self.cell), np.array(self.pos), np.array(self.atom_numbers))
-            sym_crystal = get_crystal_symmetry(sym_cell)
-            sym_labels = get_symmetry_labels_for_path(
-                sym_cell, self.qpoints, self.highsym_qpts
-            )
-            data["crystal_symmetry"] = sym_crystal
-            data["highsym_point_groups"] = sym_labels["highsym_point_groups"]
-            data["segment_point_groups"] = sym_labels["segment_point_groups"]
-        except Exception as e:
-            print(f"Warning: could not compute symmetry labels: {e}")
 
         f.write(json.dumps(data,cls=JsonEncoder,indent=1))
         f.close()

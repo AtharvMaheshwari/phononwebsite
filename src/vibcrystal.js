@@ -1667,14 +1667,16 @@ export class VibCrystal extends StructureViewerBase {
 
     getPhaseFactors() {
         /*
-        complex factor A*exp(i*2*pi*t) applied to the eigenvectors at the current time
+        complex factor A*exp(-i*2*pi*t) applied to the eigenvectors at the current time.
+        The displacement is Re[e * exp(i(q.R - w t))]: with this sign, a mode with
+        positive angular momentum J_z rotates counter-clockwise about +z.
         */
         let phaseTime = this.time;
         if (this.captureState === 'capturing' && this.captureFrameTarget > 0) {
             phaseTime = this.capturePhaseStart + (this.captureFrameCount / this.captureFrameTarget);
         }
         let phaseAngle = phaseTime * 2.0 * mat.pi;
-        return [this.amplitude * Math.cos(phaseAngle), this.amplitude * Math.sin(phaseAngle)];
+        return [this.amplitude * Math.cos(phaseAngle), -this.amplitude * Math.sin(phaseAngle)];
     }
 
     updateDynamicTransforms(phaseRe, phaseIm) {

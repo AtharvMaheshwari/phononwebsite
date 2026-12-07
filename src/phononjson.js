@@ -4,7 +4,7 @@ import * as mat from './mat.js';
 import pako from 'pako';
 import { MaterialsProjectDB } from './mpdb.js';
 import { solveHermitianEigenSystem } from './dynamicalmatrix.js';
-import { PhononPropertyCalculator } from './phonon_properties.js';
+import { PhononPropertyCalculator, computeEigenvectorProperties } from './phonon_properties.js';
 import { computeSymmetry } from './symmetry.js';
 
 var thz2cm1 = 33.35641;
@@ -357,7 +357,11 @@ export class PhononJson {
 
     invalidateEigenvectorCaches() {
         this.atomTypeWeightsCache = null;
-        this.computeChiralProperties();
+        // eigenvectors changed: recompute J, helicity, cycloidicity and PAM
+        // (symmetry of the path is unchanged, so it is not recomputed here)
+        if (this.vec && this.vec.length && this.vec[0]) {
+            Object.assign(this, new PhononPropertyCalculator(this).computeAll());
+        }
     }
 
     canComputeEigenvectorsOnDemand() {
@@ -743,17 +747,11 @@ export class PhononJson {
         this.mode_amplitude_convention = data["mode_amplitude_convention"];
         this.dynamical_matrix = data["dynamical_matrix"] || null;
         this.masses = data["masses"] || (this.dynamical_matrix ? this.dynamical_matrix.masses : null);
-        this.cycloidicity_x = data["cycloidicity_x"] || null;
-        this.cycloidicity_y = data["cycloidicity_y"] || null;
-        this.cycloidicity_z = data["cycloidicity_z"] || null;
-        this.angular_momentum_x = data["angular_momentum_x"] || null;
-        this.angular_momentum_y = data["angular_momentum_y"] || null;
-        this.angular_momentum_z = data["angular_momentum_z"] || null;
-        this.helicity = data["helicity"] || null;
-        this.pam_total_uncompensated = data["pam_total_uncompensated"] || null;
-        this.pam_total_compensated = data["pam_total_compensated"] || null;
+        // Angular momentum, helicity, cycloidicity and PAM are always computed
+        // in the browser from the eigenvectors (phonon_properties.js), so that
+        // one convention is used for every data source. Values stored in old
+        // JSON files are ignored.
         this.bond_rules = data["bond_rules"] || null;
-        // this.pam_rotation_only = data["pam_rotation_only"] || null;
         this.magnetic_moment_x = data["magnetic_moment_x"] || null;
         this.magnetic_moment_y = data["magnetic_moment_y"] || null;
         this.magnetic_moment_z = data["magnetic_moment_z"] || null;
@@ -774,6 +772,7 @@ export class PhononJson {
 
         //get high symmetry qpoints
         this.highsym_qpts = {}
+        this.highsym_indices = data["highsym_qpts"].map(entry => entry[0]);
         for (let i=0; i<data["highsym_qpts"].length; i++) {
             let dist = this.distances[data["highsym_qpts"][i][0]];
             this.highsym_qpts[dist] = data["highsym_qpts"][i][1];
@@ -813,26 +812,8 @@ export class PhononJson {
         let finalize = async () => {
             if (this.vec) {
                 this.normalizeEigenvectors();
-                
-                // Compute on the fly if needed
-                if (!this.pam_total_compensated) {
-                    try {
-                        if (!this.segment_point_groups || this.segment_point_groups.length === 0) {
-                            await computeSymmetry(this);
-                        }
-                        
-                        let calc = new PhononPropertyCalculator(this);
-                        let chiral = calc.computeChiralProperties();
-                        Object.assign(this, chiral);
-                        
-                        let pam = calc.computePamProperties();
-                        Object.assign(this, pam);
-                    } catch (e) {
-                        console.error("Failed to compute properties on the fly:", e);
-                    }
-                }
+                await computeEigenvectorProperties(this);
             }
-            this.invalidateEigenvectorCaches();
             callback();
         };
 
@@ -1003,7 +984,7 @@ export class PhononJson {
         }
 
         this.normalizeEigenvectors();
-        callback();
+        computeEigenvectorProperties(this).then(callback);
     }
 
     getFromPMGJson(data,callback) {
@@ -1142,7 +1123,7 @@ export class PhononJson {
         }
 
         this.normalizeEigenvectors();
-        callback();
+        computeEigenvectorProperties(this).then(callback);
     }
 
     getLineBreaks(data) {
@@ -1154,64 +1135,5 @@ export class PhononJson {
             //no line breaks
             this.line_breaks = [[0,this.kpoints.length]];
         }
-    }
-
-    computeChiralProperties() {
-        if (!this.vec || !this.vec.length) return;
-
-        let nqpoints = this.kpoints.length;
-        let nbands = this.eigenvalues[0].length;
-        let natoms = this.natoms;
-
-        let Jx = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-        let Jy = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-        let Jz = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-        
-        let Cx = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-        let Cy = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-        let Cz = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-
-        let helicity = new Array(nqpoints).fill(0).map(() => new Array(nbands).fill(0));
-
-        for (let iq=0; iq<nqpoints; iq++) {
-            let k_x = this.kpoints[iq][0], k_y = this.kpoints[iq][1], k_z = this.kpoints[iq][2];
-            let norm_k = Math.sqrt(k_x*k_x + k_y*k_y + k_z*k_z);
-            if (norm_k > 1e-8) {
-                k_x /= norm_k; k_y /= norm_k; k_z /= norm_k;
-            } else {
-                k_x = 0; k_y = 0; k_z = 0;
-            }
-
-            for (let ibnd=0; ibnd<nbands; ibnd++) {
-                let lx = 0, ly = 0, lz = 0;
-                for (let iat=0; iat<natoms; iat++) {
-                    let v = this.vec[iq][ibnd][iat];
-                    let rx = v[0][0], ix = v[0][1];
-                    let ry = v[1][0], iy = v[1][1];
-                    let rz = v[2][0], iz = v[2][1];
-
-                    lx += 2 * (ry * iz - iy * rz);
-                    ly += 2 * (rz * ix - iz * rx);
-                    lz += 2 * (rx * iy - ix * ry);
-                }
-                Jx[iq][ibnd] = lx;
-                Jy[iq][ibnd] = ly;
-                Jz[iq][ibnd] = lz;
-
-                Cx[iq][ibnd] = k_y * lz - k_z * ly;
-                Cy[iq][ibnd] = k_z * lx - k_x * lz;
-                Cz[iq][ibnd] = k_x * ly - k_y * lx;
-
-                helicity[iq][ibnd] = k_x * lx + k_y * ly + k_z * lz;
-            }
-        }
-        
-        this.angular_momentum_x = Jx;
-        this.angular_momentum_y = Jy;
-        this.angular_momentum_z = Jz;
-        this.cycloidicity_x = Cx;
-        this.cycloidicity_y = Cy;
-        this.cycloidicity_z = Cz;
-        this.helicity = helicity;
     }
 }

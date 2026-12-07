@@ -15,6 +15,11 @@ import * as THREE from 'three';
 import * as mat from './mat.js';
 import { createCellLineObject } from './viewergeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+    buildSymmetryOperator, diagonalizeInSubspace, orthonormalize, degenerateManifolds,
+    toEigenvector, fromEigenvector, getAtomMasses, inner, mat3Mul, mat3Vec, mat3Inv,
+    DEGENERACY_TOL_CM1, DEGENERACY_TOL_LOOSE_CM1, pamFromEigenvalue, screwTranslation
+} from './phonon_physics.js';
 
 /**
  * A set of arrows drawn as one InstancedMesh (one draw call for the whole set).
@@ -817,6 +822,59 @@ export class SymmetryVisualizer {
     /**
      * Classify a symmetry operation and return a human-readable label.
      */
+    /**
+     * Seitz decomposition of {R|t} (Cartesian, crystal origin):
+     *   order      smallest k with R^k = 1
+     *   tIntrinsic (1/k) sum_j R^j t: the screw (along the axis) or glide (in
+     *              the mirror plane) part, independent of the choice of origin
+     *   pivot      a point p on the rotation axis / mirror plane / inversion
+     *              centre, solving (1 - R) p = t - tIntrinsic
+     * so that {R|t} x = R (x - p) + p + tIntrinsic.
+     */
+    seitzDecomposition(R_frac, R_cart, t_cart, lat) {
+        let order = 1;
+        let P = R_frac;
+        while (order < 12) {
+            let isId = P.every((row, i) => row.every((x, j) => Math.abs(x - (i === j ? 1 : 0)) < 1e-6));
+            if (isId) break;
+            P = mat3Mul(P, R_frac);
+            order++;
+        }
+        // projector onto the fixed subspace of R: average over the cyclic group
+        let proj = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+        let Rk = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        for (let k = 0; k < order; k++) {
+            for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) proj[i][j] += Rk[i][j] / order;
+            Rk = mat3Mul(R_cart, Rk);
+        }
+        let tPar = mat3Vec(proj, t_cart);
+        let tParFrac = this.cartesianToFractionalTranslation(tPar, lat);
+        let lattice = null;
+        if (tParFrac.every(x => Math.abs(x - Math.round(x)) < 1e-4)) {
+            // intrinsic part is a lattice vector: drop it (equivalent operation)
+            lattice = tParFrac.map(Math.round);
+            tPar = [0, 0, 0];
+            tParFrac = [0, 0, 0];
+        }
+        let tRest = lattice
+            ? t_cart.map((x, i) => x - this.fractionalToCartesianTranslation(lattice, lat)[i] - tPar[i])
+            : t_cart.map((x, i) => x - tPar[i]);
+        // (1 - R + proj) is invertible and maps the complement of the fixed space onto itself
+        let M = [0, 1, 2].map(i => [0, 1, 2].map(j => (i === j ? 1 : 0) - R_cart[i][j] + proj[i][j]));
+        let Minv = mat3Inv(M);
+        let pivot = Minv ? mat3Vec(Minv, tRest) : [0, 0, 0];
+        return { order, tPar, tParFrac, pivot, lattice };
+    }
+
+    formatFraction(x) {
+        if (Math.abs(x) < 1e-6) return '0';
+        for (let d = 1; d <= 12; d++) {
+            let nmr = Math.round(x * d);
+            if (Math.abs(x * d - nmr) < 1e-4) return d === 1 ? `${nmr}` : `${nmr}/${d}`;
+        }
+        return x.toFixed(3);
+    }
+
     classifyOperation(R_frac, t_frac, axis) {
         let detR = Math.round(
             R_frac[0][0]*(R_frac[1][1]*R_frac[2][2] - R_frac[2][1]*R_frac[1][2]) -
@@ -825,11 +883,18 @@ export class SymmetryVisualizer {
         );
         let tr = Math.round(R_frac[0][0] + R_frac[1][1] + R_frac[2][2]);
 
-        // Check if translation is non-zero (screw/glide)
+        // Only the intrinsic (origin-independent) translation is shown:
+        // a screw part for rotations, a glide part for mirrors. t_frac here is
+        // that intrinsic part (see seitzDecomposition).
         let hasTranslation = (Math.abs(t_frac[0]) > 1e-6 ||
                               Math.abs(t_frac[1]) > 1e-6 ||
                               Math.abs(t_frac[2]) > 1e-6);
-        let tLabel = hasTranslation ? ' + τ' : '';
+        let tVec = `(${t_frac.map(x => this.formatFraction(x)).join(', ')})`;
+        let tLabel = '';
+        if (hasTranslation) {
+            tLabel = (detR === 1 ? ' screw ' : ' glide ') + tVec;
+        }
+        let axisFlipped = false;
         
         let formatAxis = (ax) => {
             if (!ax) return "";
@@ -875,8 +940,12 @@ export class SymmetryVisualizer {
                         let b = Math.sqrt(lat[1][0]*lat[1][0] + lat[1][1]*lat[1][1] + lat[1][2]*lat[1][2]);
                         let dot = lat[0][0]*lat[1][0] + lat[0][1]*lat[1][1] + lat[0][2]*lat[1][2];
                         let gamma = Math.acos(dot / (a*b)) * 180 / Math.PI;
-                        // Hexagonal: a=b, gamma=120 or 60
-                        if (Math.abs(a - b) < 1e-3 && (Math.abs(gamma - 120) < 1e-3 || Math.abs(gamma - 60) < 1e-3)) {
+                        // Hexagonal: a=b, gamma=120 or 60, and c perpendicular to a and b
+                        // (without the last condition an fcc primitive cell would qualify)
+                        let c3 = lat[2];
+                        let cPerp = Math.abs(lat[0][0]*c3[0] + lat[0][1]*c3[1] + lat[0][2]*c3[2]) < 1e-3 * a * Math.hypot(...c3) &&
+                                    Math.abs(lat[1][0]*c3[0] + lat[1][1]*c3[1] + lat[1][2]*c3[2]) < 1e-3 * b * Math.hypot(...c3);
+                        if (cPerp && Math.abs(a - b) < 1e-3 && (Math.abs(gamma - 120) < 1e-3 || Math.abs(gamma - 60) < 1e-3)) {
                             isHex = true;
                         }
                     }
@@ -904,6 +973,7 @@ export class SymmetryVisualizer {
                         
                         if (iU < 0 || (iU === 0 && iV < 0) || (iU === 0 && iV === 0 && iT < 0) || (iU === 0 && iV === 0 && iT === 0 && iW < 0)) {
                             iU = -iU; iV = -iV; iT = -iT; iW = -iW;
+                            axisFlipped = true;
                         }
                         return `[${iU} ${iV} ${iT} ${iW}]`;
                     }
@@ -911,6 +981,7 @@ export class SymmetryVisualizer {
                     // Standardize sign: first non-zero should be positive
                     if (iu < 0 || (iu === 0 && iv < 0) || (iu === 0 && iv === 0 && iw < 0)) {
                         iu = -iu; iv = -iv; iw = -iw;
+                        axisFlipped = true;
                     }
                     
                     // Formatting negative numbers with an overline would be nice, but standard minus is fine
@@ -926,19 +997,21 @@ export class SymmetryVisualizer {
         };
         let axLabel = axis ? ` ∥ ${formatAxis(axis)}` : '';
         let perpLabel = axis ? ` ⟂ ${formatAxis(axis)}` : '';
+        // rotation sense (counter-clockwise = +) about the axis as printed
+        let sense = axisFlipped ? '⁻' : '⁺';
 
         if (detR === 1) {
-            if (tr === 3)  return 'E (Identity)';
+            if (tr === 3)  return hasTranslation ? 'Translation ' + tVec : 'E (Identity)';
             if (tr === -1) return 'C₂ (180°)' + axLabel + tLabel;
-            if (tr === 0)  return 'C₃ (120°)' + axLabel + tLabel;
-            if (tr === 1)  return 'C₄ (90°)' + axLabel + tLabel;
-            if (tr === 2)  return 'C₆ (60°)' + axLabel + tLabel;
+            if (tr === 0)  return `C₃${sense} (${axisFlipped ? -120 : 120}°)` + axLabel + tLabel;
+            if (tr === 1)  return `C₄${sense} (${axisFlipped ? -90 : 90}°)` + axLabel + tLabel;
+            if (tr === 2)  return `C₆${sense} (${axisFlipped ? -60 : 60}°)` + axLabel + tLabel;
         } else if (detR === -1) {
-            if (tr === -3) return 'i (Inversion)' + tLabel;
+            if (tr === -3) return 'i (Inversion)';
             if (tr === 1)  return 'σ (Mirror)' + perpLabel + tLabel;
-            if (tr === -2) return 'S₃ (120°)' + axLabel + tLabel;
-            if (tr === -1) return 'S₄ (90°)' + axLabel + tLabel;
-            if (tr === 0)  return 'S₆ (60°)' + axLabel + tLabel;
+            if (tr === -2) return `S₃${sense}` + axLabel;
+            if (tr === -1) return `S₄${sense}` + axLabel;
+            if (tr === 0)  return `S₆${sense}` + axLabel;
         }
         return 'Unknown operation';
     }
@@ -986,8 +1059,16 @@ export class SymmetryVisualizer {
             // Extract axis and angle
             let { axis, angle, isImproper } = this.extractAxisAngle(R_cart);
 
-            // Human-readable label
-            let label = this.classifyOperation(R_frac, t_frac, axis);
+            // Seitz decomposition: intrinsic screw/glide part and element location
+            let seitz = this.seitzDecomposition(R_frac, R_cart, t_cart, lat);
+            if (seitz.lattice) {
+                // use the equivalent operation {R | t - L} without the lattice translation
+                t_frac = t_frac.map((x, k) => x - seitz.lattice[k]);
+                t_cart = this.fractionalToCartesianTranslation(t_frac, lat);
+            }
+
+            // Human-readable label (intrinsic translation only)
+            let label = this.classifyOperation(R_frac, seitz.tParFrac, axis);
 
             this.cartesianOps.push({
                 R_frac,
@@ -998,6 +1079,9 @@ export class SymmetryVisualizer {
                 angle,
                 isImproper,
                 label,
+                order: seitz.order,
+                t_intrinsic: seitz.tPar,
+                pivot: seitz.pivot,
                 index: i
             });
         }
@@ -1065,7 +1149,7 @@ export class SymmetryVisualizer {
                 ];
                 let dq = [Rq[0] - q[0], Rq[1] - q[1], Rq[2] - q[2]];
 
-                let isInteger = (val) => Math.abs(val - Math.round(val)) < 1e-2;
+                let isInteger = (val) => Math.abs(val - Math.round(val)) < 1e-4;
                 if (!isInteger(dq[0]) || !isInteger(dq[1]) || !isInteger(dq[2])) {
                     continue; // Skip operations not in the little group
                 }
@@ -1073,11 +1157,7 @@ export class SymmetryVisualizer {
             
             validOpsCount++;
 
-            let angleDeg = Math.round(op.angle * 180 / Math.PI);
             let displayLabel = `${op.label}`;
-            if (!op.isImproper && angleDeg > 0) {
-                displayLabel += ` [${angleDeg}°]`;
-            }
             this.dropdownEl.append(`<option value="${i}">${displayLabel}</option>`);
         }
         
@@ -1108,7 +1188,8 @@ export class SymmetryVisualizer {
         if (this.sliderTransEl) this.sliderTransEl.val(0);
 
         // Check if there is a translation component
-        let hasTrans = (Math.abs(op.t_cart[0]) > 1e-4 || Math.abs(op.t_cart[1]) > 1e-4 || Math.abs(op.t_cart[2]) > 1e-4);
+        let ti = op.t_intrinsic;
+        let hasTrans = (Math.abs(ti[0]) > 1e-4 || Math.abs(ti[1]) > 1e-4 || Math.abs(ti[2]) > 1e-4);
         let isIdentityRot = (op.label === 'E (Identity)' || (op.angle < 1e-4 && !op.isImproper));
 
         // Show/hide sliders
@@ -1145,6 +1226,7 @@ export class SymmetryVisualizer {
         }
 
         // Create ghost lattice
+        this.currentLambda = null;
         this.removeGhostLattice();
         this.createGhostLattice();
 
@@ -1153,6 +1235,7 @@ export class SymmetryVisualizer {
 
         this.refreshGhostBondsVisibility();
         this.drawSymmetryElement(op);
+        this.updateEigenvalueLabel();
 
         this.crystal.needsRender = true;
         this.crystal.startAnimationLoop();
@@ -1188,11 +1271,13 @@ export class SymmetryVisualizer {
         }
 
         if (this.currentOpIndex >= 0) {
+            this.currentLambda = null;
             this.createGhostLattice();
             let op = this.cartesianOps[this.currentOpIndex];
             if (op) {
                 this.applyInterpolatedOperation(op, this.sliderRotValue, this.sliderTransValue);
                 this.drawSymmetryElement(op);
+                this.updateEigenvalueLabel();
             }
         } else {
             this.removeGhostLattice();
@@ -1246,8 +1331,10 @@ export class SymmetryVisualizer {
             let eqPos = this.crystal.atompos[i];
             let newPos = new THREE.Vector3();
 
-            // 1. Shift to true crystallographic space (where origin is 0,0,0)
-            let truePos = new THREE.Vector3().copy(eqPos).add(center);
+            // 1. Shift to true crystallographic space (where origin is 0,0,0),
+            //    relative to a point on the symmetry element
+            let pivot = new THREE.Vector3(op.pivot[0], op.pivot[1], op.pivot[2]);
+            let truePos = new THREE.Vector3().copy(eqPos).add(center).sub(pivot);
 
             if (op.isImproper) {
                 // Linear interpolation for improper operations
@@ -1268,10 +1355,10 @@ export class SymmetryVisualizer {
             }
 
             // 2. Shift back to screen space
-            newPos.copy(truePos).sub(center);
+            newPos.copy(truePos).add(pivot).sub(center);
 
-            // 3. Apply translation phase
-            let tx = op.t_cart[0], ty = op.t_cart[1], tz = op.t_cart[2];
+            // 3. Apply the intrinsic (screw / glide) translation
+            let tx = op.t_intrinsic[0], ty = op.t_intrinsic[1], tz = op.t_intrinsic[2];
             newPos.x += tTrans * tx;
             newPos.y += tTrans * ty;
             newPos.z += tTrans * tz;
@@ -1290,12 +1377,21 @@ export class SymmetryVisualizer {
             }
 
             // Update main moving arrow if exists
-            if (this.mainArrows && this.crystal.arrows && this.crystal.vibrationComponents && this.crystal.vibrationComponents[i]) {
-                let vibrations = this.crystal.vibrationComponents[i];
+            let shownComponents = this.currentAdaptedComponents || this.crystal.vibrationComponents;
+            if (this.mainArrows && this.crystal.arrows && shownComponents && shownComponents[i]) {
+                // the same (symmetry-adapted) mode is used for the moving
+                // arrows and for both sets of ghost arrows
+                let vibrations = shownComponents[i];
                 let snapTime = (typeof this.crystal.symmetryPhaseSnap === 'number') ? this.crystal.symmetryPhaseSnap : 0;
                 let snapAngle = snapTime * 2.0 * Math.PI;
+                // time dependence exp(-i w t), as in VibCrystal.getPhaseFactors
                 let snapRe = Math.cos(snapAngle);
-                let snapIm = Math.sin(snapAngle);
+                let snapIm = -Math.sin(snapAngle);
+                // the final ghost shows lambda * u_j: if the mode is an
+                // eigenvector of the operation, the moved arrow R u_i lands on it
+                let lam = this.currentLambda ? this.currentLambda.value : [1, 0];
+                let ghostRe = snapRe * lam[0] - snapIm * lam[1];
+                let ghostIm = snapRe * lam[1] + snapIm * lam[0];
 
                 let vx = snapRe * vibrations[0][0] - snapIm * vibrations[0][1];
                 let vy = snapRe * vibrations[1][0] - snapIm * vibrations[1][1];
@@ -1357,13 +1453,12 @@ export class SymmetryVisualizer {
                 if (this.finalGhostArrows) {
                     let j = (this.currentMapping && this.currentMapping[i] !== undefined) ? this.currentMapping[i] : undefined;
                     
-                    // Use ADAPTED vibration components so degenerate bands scale cleanly
-                    let vibrations_j = j !== undefined ? this.currentAdaptedComponents[j] : null;
+                    let vibrations_j = j !== undefined ? shownComponents[j] : null;
                     let vx_j = 0, vy_j = 0, vz_j = 0;
                     if (vibrations_j) {
-                        vx_j = snapRe * vibrations_j[0][0] - snapIm * vibrations_j[0][1];
-                        vy_j = snapRe * vibrations_j[1][0] - snapIm * vibrations_j[1][1];
-                        vz_j = snapRe * vibrations_j[2][0] - snapIm * vibrations_j[2][1];
+                        vx_j = ghostRe * vibrations_j[0][0] - ghostIm * vibrations_j[0][1];
+                        vy_j = ghostRe * vibrations_j[1][0] - ghostIm * vibrations_j[1][1];
+                        vz_j = ghostRe * vibrations_j[2][0] - ghostIm * vibrations_j[2][1];
                     }
                     let v_j = new THREE.Vector3(vx_j, vy_j, vz_j);
                     let vlength_j = v_j.length();
@@ -1494,6 +1589,34 @@ export class SymmetryVisualizer {
     // VISUALIZE SYMMETRY ELEMENTS (Bonus Idea)
     // ─────────────────────────────────────────────
 
+    /**
+     * Show the eigenvalue lambda of the selected mode under the selected
+     * operation: D(g) e = lambda e. The moved arrows (R u_i) coincide with the
+     * final ghost arrows, which are drawn as lambda * u_j.
+     */
+    updateEigenvalueLabel() {
+        if (!this.labelEl || this.currentOpIndex < 0) return;
+        let op = this.cartesianOps[this.currentOpIndex];
+        if (!op) return;
+        if (!this.currentLambda) this.getAdaptedVibrationComponents(op);
+        let info = op.label;
+        if (!op.isImproper && op.angle > 0.01) {
+            info += ` — Axis: (${op.axis.x.toFixed(2)}, ${op.axis.y.toFixed(2)}, ${op.axis.z.toFixed(2)}), Angle: ${Math.round(op.angle * 180 / Math.PI)}°`;
+        }
+        let L = this.currentLambda;
+        if (L) {
+            let [re, im] = L.value;
+            let deg = Math.round(L.phase * 180 / Math.PI);
+            let txt = ` | mode eigenvalue λ = ${re.toFixed(2)} ${im < 0 ? '−' : '+'} ${Math.abs(im).toFixed(2)}i (phase ${deg}°)`;
+            if (L.pam && L.pam.integer !== null) txt += `, PAM m = ${L.pam.integer} (mod ${L.order})`;
+            if (L.degeneracy > 1) txt += `; showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes`;
+            info += txt;
+        } else {
+            info += ' | this operation does not map the mode onto itself (not a symmetry of q, or the mode is not an eigenvector)';
+        }
+        this.labelEl.text(info);
+    }
+
     drawSymmetryElement(op) {
         if (this.symElementMesh) {
             this.crystal.scene.remove(this.symElementMesh);
@@ -1504,8 +1627,10 @@ export class SymmetryVisualizer {
 
         if (!op || op.label === 'E (Identity)') return;
 
-        // The physical crystallographic origin is at -geometricCenter in viewer space
-        let center = new THREE.Vector3().copy(this.crystal.geometricCenter).multiplyScalar(-1);
+        // A point of the symmetry element (axis, plane or centre) in viewer
+        // space: the crystallographic origin is at -geometricCenter.
+        let pv = op.pivot || [0, 0, 0];
+        let center = new THREE.Vector3(pv[0], pv[1], pv[2]).sub(this.crystal.geometricCenter);
 
         if (op.label.startsWith('i')) {
             // Draw Inversion center as a glowing amber dot
@@ -1559,6 +1684,15 @@ export class SymmetryVisualizer {
      * adaptation is needed.
      */
     getAdaptedVibrationComponents(op) {
+        /*
+        Symmetry-adapt the selected mode for the operation `op` using the
+        shared kernel (phonon_physics.js): inside its degenerate manifold, take
+        the eigenvector of D(op) closest to the selected mode, and record its
+        eigenvalue lambda in this.currentLambda (null if op is not a symmetry
+        of q, or if D does not map the manifold onto itself).
+        Returns supercell vibration components for that vector.
+        */
+        this.currentLambda = null;
         let phonon = this.crystal.phonon;
         let phononweb = this.crystal.phononweb;
         if (!phonon || !phononweb || !phonon.vec || !phonon.eigenvalues) {
@@ -1567,105 +1701,55 @@ export class SymmetryVisualizer {
 
         let k = phononweb.k;
         let n = phononweb.n;
-        if (!phonon.eigenvalues[k]) return this.crystal.vibrationComponents;
+        if (!phonon.eigenvalues[k] || !phonon.vec[k]) return this.crystal.vibrationComponents;
 
-        let freqs = phonon.eigenvalues[k];
-        let currentFreq = freqs[n];
-
-        // Find degenerate manifold (all modes within tolerance of the current mode)
-        let tol = 0.1; // cm⁻¹
-        let manifold = [];
-        for (let m = 0; m < freqs.length; m++) {
-            if (Math.abs(freqs[m] - currentFreq) < tol) {
-                manifold.push(m);
-            }
-        }
-
-        // If non-degenerate, no adaptation needed
-        if (manifold.length <= 1) {
-            return this.crystal.vibrationComponents;
-        }
-
-        // Build the full representation matrix D for this symmetry operation.
-        // D is a (3*natoms x 3*natoms) complex matrix.
         let natoms = phonon.natoms;
-        let D = this._buildRepresentationMatrix(op, k);
-        if (!D) return this.crystal.vibrationComponents;
+        let q = phonon.kpoints[k];
+        let masses = getAtomMasses(phonon);
+        let isDisplacement = phonon.vector_convention === 'displacement';
+        let symOp = buildSymmetryOperator(phonon, op.R_frac, op.t_frac, q, !!phonon.addatomphase);
+        if (!symOp) return this.crystal.vibrationComponents;
 
-        // Get eigenvectors for all modes in the manifold.
-        // phonon.vec[k][m][atom][xyz] = [re, im]
-        let basis = []; // array of complex flat vectors, each length 3*natoms
-        for (let mi = 0; mi < manifold.length; mi++) {
-            let m = manifold[mi];
-            let vec_m = phonon.vec[k][m]; // [natoms][3][2]
-            let flat = new Array(3 * natoms * 2); // interleaved [re, im, re, im, ...]
-            for (let a = 0; a < natoms; a++) {
-                for (let d = 0; d < 3; d++) {
-                    flat[(a * 3 + d) * 2] = vec_m[a][d][0];     // re
-                    flat[(a * 3 + d) * 2 + 1] = vec_m[a][d][1]; // im
-                }
-            }
-            basis.push(flat);
+        let selected = toEigenvector(phonon.vec[k][n], masses, isDisplacement);
+        let result = null;
+        for (let tol of [DEGENERACY_TOL_CM1, DEGENERACY_TOL_LOOSE_CM1]) {
+            let manifold = degenerateManifolds(phonon.eigenvalues[k], tol).find(g => g.includes(n));
+            let basis = orthonormalize(manifold.map(b => toEigenvector(phonon.vec[k][b], masses, isDisplacement)));
+            if (basis.length !== manifold.length) continue;
+            let r = diagonalizeInSubspace(basis, symOp);
+            result = { ...r, manifold };
+            if (r.leakage <= 0.05) break;
         }
+        if (!result || result.leakage > 0.05) return this.crystal.vibrationComponents;
 
-        // Project D into the degenerate subspace: M_D[a][b] = <basis[a] | D | basis[b]>
-        let mSize = manifold.length;
-        let M_D = []; // mSize x mSize complex (stored as [re, im])
-        for (let a = 0; a < mSize; a++) {
-            M_D[a] = [];
-            for (let b = 0; b < mSize; b++) {
-                // D * basis[b]
-                let Db = this._complexMatVec(D, basis[b], 3 * natoms);
-                // <basis[a] | D*basis[b]>
-                let dot = this._complexDot(basis[a], Db, 3 * natoms);
-                M_D[a][b] = dot; // [re, im]
-            }
+        let bestIdx = 0, bestOverlap = -1;
+        result.vectors.forEach((v, idx) => {
+            let o = inner(v, selected);
+            let ov = o[0] * o[0] + o[1] * o[1];
+            if (ov > bestOverlap) { bestOverlap = ov; bestIdx = idx; }
+        });
+        let lam = result.eigenvalues[bestIdx];
+        let phi = Math.atan2(lam[1], lam[0]);
+        let pam = null;
+        if (!op.isImproper && op.order > 1) {
+            // proper rotation or screw: the eigenvalue gives the pseudo-angular momentum
+            pam = pamFromEigenvalue(lam, q, screwTranslation(op.R_frac, op.t_frac, op.order), op.order);
         }
+        this.currentLambda = { value: lam, phase: phi, pam, order: op.order, degeneracy: result.manifold.length };
 
-        // Diagonalize M_D to find symmetry-adapted eigenvectors
-        let { eigenvalues, eigenvectors } = this._complexEig(M_D, mSize);
-
-        // Find which adapted mode corresponds to the currently selected mode n.
-        // The adapted mode that has the largest overlap with original mode n.
-        let nIdx = manifold.indexOf(n);
-        if (nIdx < 0) return this.crystal.vibrationComponents;
-
-        // Construct the adapted eigenvector for mode n:
-        // adapted_vec = sum_a eigenvectors[bestIdx][a] * basis[a]
-        // We pick the eigenvector with max overlap with the original mode n.
-        let bestIdx = 0;
-        let bestOverlap = 0;
-        for (let ei = 0; ei < mSize; ei++) {
-            // Overlap = |sum_a conj(eigvec[ei][a]) * delta(a, nIdx)|
-            // = |eigvec[ei][nIdx]|
-            let re = eigenvectors[ei][nIdx][0];
-            let im = eigenvectors[ei][nIdx][1];
-            let overlap = re * re + im * im;
-            if (overlap > bestOverlap) {
-                bestOverlap = overlap;
-                bestIdx = ei;
+        // keep the global phase of the selected mode, so that a mode which is
+        // already an eigenvector of the operation is drawn unchanged
+        let v = result.vectors[bestIdx];
+        let o = inner(v, selected);
+        let on = Math.hypot(o[0], o[1]);
+        if (on > 1e-12) {
+            let cr = o[0] / on, ci = o[1] / on;
+            for (let x = 0; x < v.length; x += 2) {
+                let re = v[x] * cr - v[x + 1] * ci, im = v[x] * ci + v[x + 1] * cr;
+                v[x] = re; v[x + 1] = im;
             }
         }
-
-        // Now reconstruct vibrationComponents using the adapted eigenvector.
-        // The adapted primitive-cell eigenvector:
-        let adaptedPrim = new Array(natoms);
-        for (let a = 0; a < natoms; a++) {
-            adaptedPrim[a] = [[0, 0], [0, 0], [0, 0]];
-            for (let d = 0; d < 3; d++) {
-                let re_sum = 0, im_sum = 0;
-                for (let mi = 0; mi < mSize; mi++) {
-                    let coeff_re = eigenvectors[bestIdx][mi][0];
-                    let coeff_im = eigenvectors[bestIdx][mi][1];
-                    let vec_re = basis[mi][(a * 3 + d) * 2];
-                    let vec_im = basis[mi][(a * 3 + d) * 2 + 1];
-                    // complex multiply: (coeff) * (vec)
-                    re_sum += coeff_re * vec_re - coeff_im * vec_im;
-                    im_sum += coeff_re * vec_im + coeff_im * vec_re;
-                }
-                adaptedPrim[a][d] = [re_sum, im_sum];
-            }
-        }
+        let adaptedPrim = fromEigenvector(v, masses, isDisplacement);
 
         // Rebuild full vibrationComponents for the supercell using the adapted vector
         // (replicate the same logic as getVibrations in phononwebpage.js)
@@ -1711,319 +1795,6 @@ export class SymmetryVisualizer {
         }
 
         return adaptedComponents;
-    }
-
-    /**
-     * Build the (3N x 3N) representation matrix D for a symmetry operation at q-point k.
-     * D is stored as a flat array of interleaved [re, im] pairs, row-major.
-     * D[(i*dim + j)*2] = re, D[(i*dim + j)*2 + 1] = im
-     */
-    _buildRepresentationMatrix(op, k) {
-        let phonon = this.crystal.phonon;
-        if (!phonon || !phonon.atom_pos_red || !phonon.lat) return null;
-
-        let natoms = phonon.natoms;
-        let dim = 3 * natoms;
-        let lat = phonon.lat; // 3x3 row-major
-        let pos = phonon.atom_pos_red;
-        let q = phonon.kpoints[k];
-
-        let R_frac = op.R_frac;
-        let tau = op.t_frac;
-
-        // A = lat^T (column vectors of lattice)
-        let A = mat.matrix_transpose(lat);
-        let A_inv = mat.matrix_inverse(A);
-        if (!A_inv) return null;
-
-        // R_cart = A * R_frac * A_inv
-        let R_cart = mat.matrix_multiply(A, mat.matrix_multiply(R_frac, A_inv));
-
-        // D is dim x dim complex, stored interleaved
-        let D = new Float64Array(dim * dim * 2);
-
-        // G = round(R_frac^T_inv * q - q) ... actually G = round(R_q * q - q)
-        // where R_q = (R^-1)^T
-        let R_inv = mat.matrix_inverse(R_frac);
-        if (!R_inv) return null;
-        let R_q = mat.matrix_transpose(R_inv);
-        let Gx = R_q[0][0]*q[0] + R_q[0][1]*q[1] + R_q[0][2]*q[2] - q[0];
-        let Gy = R_q[1][0]*q[0] + R_q[1][1]*q[1] + R_q[1][2]*q[2] - q[1];
-        let Gz = R_q[2][0]*q[0] + R_q[2][1]*q[1] + R_q[2][2]*q[2] - q[2];
-        let G = [Math.round(Gx), Math.round(Gy), Math.round(Gz)];
-
-        for (let i = 0; i < natoms; i++) {
-            // r_prime = R * pos[i] + tau
-            let rp0 = R_frac[0][0]*pos[i][0] + R_frac[0][1]*pos[i][1] + R_frac[0][2]*pos[i][2] + tau[0];
-            let rp1 = R_frac[1][0]*pos[i][0] + R_frac[1][1]*pos[i][1] + R_frac[1][2]*pos[i][2] + tau[1];
-            let rp2 = R_frac[2][0]*pos[i][0] + R_frac[2][1]*pos[i][1] + R_frac[2][2]*pos[i][2] + tau[2];
-
-            // Find j such that pos[j] ≡ r_prime (mod 1)
-            let best_j = 0;
-            let best_dist = 1e9;
-            for (let j = 0; j < natoms; j++) {
-                let dx = rp0 - pos[j][0];
-                let dy = rp1 - pos[j][1];
-                let dz = rp2 - pos[j][2];
-                dx -= Math.round(dx);
-                dy -= Math.round(dy);
-                dz -= Math.round(dz);
-                let dist = dx*dx + dy*dy + dz*dz;
-                if (dist < best_dist) {
-                    best_dist = dist;
-                    best_j = j;
-                }
-            }
-
-            // phase = exp(-2πi G · pos[j])
-            let Gdot = G[0]*pos[best_j][0] + G[1]*pos[best_j][1] + G[2]*pos[best_j][2];
-            let phase_angle = -2.0 * Math.PI * Gdot;
-            let phase_re = Math.cos(phase_angle);
-            let phase_im = Math.sin(phase_angle);
-
-            // D[3j:3j+3, 3i:3i+3] = phase * R_cart
-            for (let r = 0; r < 3; r++) {
-                for (let c = 0; c < 3; c++) {
-                    let row = 3 * best_j + r;
-                    let col = 3 * i + c;
-                    D[(row * dim + col) * 2]     = phase_re * R_cart[r][c];
-                    D[(row * dim + col) * 2 + 1] = phase_im * R_cart[r][c];
-                }
-            }
-        }
-
-        return D;
-    }
-
-    /**
-     * Complex matrix-vector multiply: result = M * v
-     * M is dim x dim stored interleaved, v is dim stored interleaved.
-     */
-    _complexMatVec(M, v, dim) {
-        let result = new Array(dim * 2);
-        for (let i = 0; i < dim; i++) {
-            let re = 0, im = 0;
-            for (let j = 0; j < dim; j++) {
-                let m_re = M[(i * dim + j) * 2];
-                let m_im = M[(i * dim + j) * 2 + 1];
-                let v_re = v[j * 2];
-                let v_im = v[j * 2 + 1];
-                re += m_re * v_re - m_im * v_im;
-                im += m_re * v_im + m_im * v_re;
-            }
-            result[i * 2] = re;
-            result[i * 2 + 1] = im;
-        }
-        return result;
-    }
-
-    /**
-     * Complex dot product: <a|b> = sum conj(a_i) * b_i
-     */
-    _complexDot(a, b, dim) {
-        let re = 0, im = 0;
-        for (let i = 0; i < dim; i++) {
-            let a_re = a[i * 2], a_im = a[i * 2 + 1];
-            let b_re = b[i * 2], b_im = b[i * 2 + 1];
-            // conj(a) * b = (a_re - i*a_im)(b_re + i*b_im)
-            re += a_re * b_re + a_im * b_im;
-            im += a_re * b_im - a_im * b_re;
-        }
-        return [re, im];
-    }
-
-    /**
-     * Eigendecomposition of a small NxN complex matrix via QR iteration.
-     * For typical degenerate multiplets N = 2 or 3.
-     * Returns { eigenvalues: [[re,im],...], eigenvectors: [[[re,im],...],...] }
-     * eigenvectors[i] is the i-th eigenvector as array of [re,im] components.
-     */
-    _complexEig(M, n) {
-        if (n === 1) {
-            return {
-                eigenvalues: [M[0][0]],
-                eigenvectors: [[[1, 0]]]
-            };
-        }
-        if (n === 2) {
-            return this._complexEig2x2(M);
-        }
-        // General case: power iteration / direct for small matrices
-        return this._complexEigGeneral(M, n);
-    }
-
-    /**
-     * Analytic eigendecomposition of a 2x2 complex matrix.
-     */
-    _complexEig2x2(M) {
-        let a = M[0][0], b = M[0][1], c = M[1][0], d = M[1][1];
-        // trace = a + d
-        let tr_re = a[0] + d[0], tr_im = a[1] + d[1];
-        // det = a*d - b*c
-        let det_re = (a[0]*d[0] - a[1]*d[1]) - (b[0]*c[0] - b[1]*c[1]);
-        let det_im = (a[0]*d[1] + a[1]*d[0]) - (b[0]*c[1] + b[1]*c[0]);
-        // discriminant = tr^2 - 4*det
-        let disc_re = (tr_re*tr_re - tr_im*tr_im) - 4*det_re;
-        let disc_im = 2*tr_re*tr_im - 4*det_im;
-        // sqrt(disc)
-        let [sqrt_re, sqrt_im] = this._complexSqrt(disc_re, disc_im);
-
-        let eigvals = [
-            [(tr_re + sqrt_re) / 2, (tr_im + sqrt_im) / 2],
-            [(tr_re - sqrt_re) / 2, (tr_im - sqrt_im) / 2]
-        ];
-
-        let eigvecs = [];
-        for (let i = 0; i < 2; i++) {
-            let lambda = eigvals[i];
-            // (A - lambda*I) * v = 0
-            // Use first row: (a - lambda)*v0 + b*v1 = 0
-            // v = [b, lambda - a] (unnormalized)
-            let v0_re = b[0], v0_im = b[1];
-            let v1_re = lambda[0] - a[0], v1_im = lambda[1] - a[1];
-            let norm = Math.sqrt(v0_re*v0_re + v0_im*v0_im + v1_re*v1_re + v1_im*v1_im);
-            if (norm < 1e-15) {
-                // Fallback: use second row
-                v0_re = lambda[0] - d[0]; v0_im = lambda[1] - d[1];
-                v1_re = c[0]; v1_im = c[1];
-                norm = Math.sqrt(v0_re*v0_re + v0_im*v0_im + v1_re*v1_re + v1_im*v1_im);
-            }
-            if (norm < 1e-15) {
-                eigvecs.push([[1, 0], [0, 0]]);
-            } else {
-                eigvecs.push([
-                    [v0_re / norm, v0_im / norm],
-                    [v1_re / norm, v1_im / norm]
-                ]);
-            }
-        }
-
-        return { eigenvalues: eigvals, eigenvectors: eigvecs };
-    }
-
-    /**
-     * General eigendecomposition for NxN complex matrix.
-     * Uses inverse iteration to find eigenvectors after computing eigenvalues
-     * via the characteristic polynomial for small N, or direct iteration.
-     */
-    _complexEigGeneral(M, n) {
-        // For small degenerate multiplets (typically n=3), we use a direct approach:
-        // Find eigenvalues by iterative QR, then eigenvectors by inverse iteration.
-
-        // Since M_D is (approximately) unitary, its eigenvalues lie on the unit circle.
-        // We can find them by diagonalizing M_D using Jacobi-like rotations,
-        // but for simplicity, use a direct power-method approach for each eigenvector.
-
-        let eigvals = [];
-        let eigvecs = [];
-
-        // Work with a copy
-        let A = [];
-        for (let i = 0; i < n; i++) {
-            A[i] = [];
-            for (let j = 0; j < n; j++) {
-                A[i][j] = [M[i][j][0], M[i][j][1]];
-            }
-        }
-
-        // Simple Schur-like iteration: repeatedly find eigenvalue/eigenvector and deflate
-        for (let found = 0; found < n; found++) {
-            let dim = n - found;
-            // Power iteration on current matrix to find dominant eigenvector
-            let v = [];
-            for (let i = 0; i < dim; i++) v[i] = [i === 0 ? 1 : 0, 0];
-
-            let lambda = [0, 0];
-            for (let iter = 0; iter < 200; iter++) {
-                // w = A * v
-                let w = [];
-                for (let i = 0; i < dim; i++) {
-                    let re = 0, im = 0;
-                    for (let j = 0; j < dim; j++) {
-                        re += A[i][j][0] * v[j][0] - A[i][j][1] * v[j][1];
-                        im += A[i][j][0] * v[j][1] + A[i][j][1] * v[j][0];
-                    }
-                    w[i] = [re, im];
-                }
-                // Rayleigh quotient: lambda = <v|w> / <v|v>
-                let num_re = 0, num_im = 0;
-                for (let i = 0; i < dim; i++) {
-                    num_re += v[i][0] * w[i][0] + v[i][1] * w[i][1];
-                    num_im += v[i][0] * w[i][1] - v[i][1] * w[i][0];
-                }
-                lambda = [num_re, num_im];
-                // Normalize w
-                let norm = 0;
-                for (let i = 0; i < dim; i++) norm += w[i][0]*w[i][0] + w[i][1]*w[i][1];
-                norm = Math.sqrt(norm);
-                if (norm < 1e-15) break;
-                for (let i = 0; i < dim; i++) { w[i][0] /= norm; w[i][1] /= norm; }
-                v = w;
-            }
-
-            eigvals.push(lambda);
-
-            // Map back to full space
-            let fullVec = [];
-            // The deflated matrix indices map to the remaining original indices
-            // For simplicity, we track a permutation
-            if (found === 0) {
-                for (let i = 0; i < n; i++) fullVec[i] = i < v.length ? v[i] : [0, 0];
-            } else {
-                for (let i = 0; i < n; i++) fullVec[i] = [0, 0];
-                for (let i = 0; i < dim; i++) {
-                    fullVec[found + i] = v[i];
-                }
-            }
-            eigvecs.push(fullVec);
-
-            if (dim <= 1) break;
-
-            // Deflate: A' = A - lambda * v * v^H (Hotelling deflation)
-            // Actually, for better stability, do a Householder deflation
-            // But for small matrices (n<=3), direct deflation is fine
-            let newA = [];
-            let newDim = dim - 1;
-            // Build projector P = I - v*v^H, then A' = P*A*P
-            // But simpler: use similarity transform to put v as first column
-            // For now, use simple Wielandt deflation:
-            // A_new[i][j] = A[i][j] - lambda * v[i] * conj(v[j])
-            for (let i = 0; i < dim; i++) {
-                newA[i] = [];
-                for (let j = 0; j < dim; j++) {
-                    // lambda * v[i] * conj(v[j])
-                    let vi_re = v[i][0], vi_im = v[i][1];
-                    let vj_re = v[j][0], vj_im = -v[j][1]; // conj
-                    let prod_re = vi_re * vj_re - vi_im * vj_im;
-                    let prod_im = vi_re * vj_im + vi_im * vj_re;
-                    let lp_re = lambda[0] * prod_re - lambda[1] * prod_im;
-                    let lp_im = lambda[0] * prod_im + lambda[1] * prod_re;
-                    newA[i][j] = [A[i][j][0] - lp_re, A[i][j][1] - lp_im];
-                }
-            }
-            // Reduce dimension by removing the row/col most aligned with v
-            // For simplicity, remove row 0, col 0 after rotating v to e_0
-            // Actually just use the deflated matrix directly
-            A = [];
-            for (let i = 1; i < dim; i++) {
-                A[i - 1] = [];
-                for (let j = 1; j < dim; j++) {
-                    A[i - 1][j - 1] = newA[i][j];
-                }
-            }
-        }
-
-        return { eigenvalues: eigvals, eigenvectors: eigvecs };
-    }
-
-    /**
-     * Complex square root of (a + bi).
-     */
-    _complexSqrt(a, b) {
-        let r = Math.sqrt(a * a + b * b);
-        let re = Math.sqrt((r + a) / 2);
-        let im = (b >= 0 ? 1 : -1) * Math.sqrt((r - a) / 2);
-        return [re, im];
     }
 
     /**
@@ -2103,7 +1874,7 @@ export class SymmetryVisualizer {
         let snapTime = (typeof this.crystal.symmetryPhaseSnap === 'number') ? this.crystal.symmetryPhaseSnap : 0;
         let snapAngle = snapTime * 2.0 * Math.PI;
         let snapRe = Math.cos(snapAngle);
-        let snapIm = Math.sin(snapAngle);
+        let snapIm = -Math.sin(snapAngle); // exp(-i w t)
         let vec_y = new THREE.Vector3(0, 1, 0);
 
         let nAtoms = this.crystal.atompos.length;
@@ -2127,6 +1898,10 @@ export class SymmetryVisualizer {
         // SYMMETRY ADAPTATION
         // Compute D-matrix adapted vibrations for the target positions.
         this.currentAdaptedComponents = this.getAdaptedVibrationComponents(op);
+        let shownComponents = this.currentAdaptedComponents || this.crystal.vibrationComponents;
+        let lam = this.currentLambda ? this.currentLambda.value : [1, 0];
+        let ghostRe = snapRe * lam[0] - snapIm * lam[1];
+        let ghostIm = snapRe * lam[1] + snapIm * lam[0];
 
         // Ghost atom transforms, grouped by atom type (one instanced mesh per type).
         let ghostAtomMatrices = new Map(); // atomNumber -> { initial: [], final: [] }
@@ -2153,8 +1928,8 @@ export class SymmetryVisualizer {
             group.final.push(new THREE.Matrix4().makeTranslation(finalPos.x, finalPos.y, finalPos.z));
 
             // Add arrows if enabled
-            if (withArrows && this.crystal.vibrationComponents[i]) {
-                let vibrations = this.crystal.vibrationComponents[i];
+            if (withArrows && shownComponents[i]) {
+                let vibrations = shownComponents[i];
                 let vx = snapRe * vibrations[0][0] - snapIm * vibrations[0][1];
                 let vy = snapRe * vibrations[1][0] - snapIm * vibrations[1][1];
                 let vz = snapRe * vibrations[2][0] - snapIm * vibrations[2][1];
@@ -2183,12 +1958,12 @@ export class SymmetryVisualizer {
                 let j = (this.currentMapping && this.currentMapping[i] !== undefined) ? this.currentMapping[i] : undefined;
                 
                 // Use ADAPTED vibration components so degenerate bands show cleanly
-                let vibrations_j = j !== undefined ? this.currentAdaptedComponents[j] : null;
+                let vibrations_j = j !== undefined ? shownComponents[j] : null;
                 let vx_j = 0, vy_j = 0, vz_j = 0;
                 if (vibrations_j) {
-                    vx_j = snapRe * vibrations_j[0][0] - snapIm * vibrations_j[0][1];
-                    vy_j = snapRe * vibrations_j[1][0] - snapIm * vibrations_j[1][1];
-                    vz_j = snapRe * vibrations_j[2][0] - snapIm * vibrations_j[2][1];
+                    vx_j = ghostRe * vibrations_j[0][0] - ghostIm * vibrations_j[0][1];
+                    vy_j = ghostRe * vibrations_j[1][0] - ghostIm * vibrations_j[1][1];
+                    vz_j = ghostRe * vibrations_j[2][0] - ghostIm * vibrations_j[2][1];
                 }
                 let v_j = new THREE.Vector3(vx_j, vy_j, vz_j);
                 let vlength_j = v_j.length();
