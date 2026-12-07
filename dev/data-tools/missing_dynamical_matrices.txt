@@ -1,0 +1,5 @@
+data/phonondb2017/models.json
+data/mpdb/models.json
+data/contribdb/models.json
+data/contribdb/tise2_bulk/data.json
+data/contribdb/hbn_bulk/data.json

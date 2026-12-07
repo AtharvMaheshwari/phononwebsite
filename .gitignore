@@ -6,3 +6,17 @@ __pycache__
 .pytest_cache
 *.egg-info
 *:Zone.Identifier
+
+# Local scratch / debugging leftovers (kept on disk, not tracked)
+/agyfiles/
+/scratch/
+/test_*.js
+/test_*.py
+/run_*.py
+/run_*.js
+/round_phonondb.py
+/rots.json
+/dump_rots.json
+/mp-*_rounded*.json.gz
+/src/test_arrow_len.js
+/test/test_debug.js
