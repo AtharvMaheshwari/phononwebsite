@@ -437,11 +437,17 @@ function jacobiSymmetric(A) {
  * of op, with their eigenvalues lambda (complex [re, im]).
  *
  * The m x m matrix M_ab = <b_a|D b_b> is unitary. We diagonalise the
- * Hermitian matrix H = (M + M^dag)/2 + c (M - M^dag)/(2i), whose eigenvalue
- * cos(phi) + c sin(phi) separates every distinct eigenphase phi of M
- * (c is chosen irrational), using a real 2m x 2m embedding. Each eigenvalue
- * appears twice in the embedding; complex Gram-Schmidt removes the copies.
+ * Hermitian matrix H = (M + M^dag)/2 + c (M - M^dag)/(2i), which has the same
+ * eigenvectors and maps an eigenphase phi of M to cos(phi) + c sin(phi), using
+ * a real 2m x 2m embedding (each eigenvalue appears twice; complex
+ * Gram-Schmidt removes the copies).
+ * cos(phi) + c sin(phi) is not one-to-one: two phases symmetric about
+ * atan(c) give the same value, and along a screw axis the phases drift with q,
+ * so for some q they do. Several values of c are therefore tried and the
+ * result with the smallest leakage is kept.
  */
+const HERMITIAN_MIX = [0.6180339887498949, 0.2679491924311227, 1.4142135623730951];
+
 export function diagonalizeInSubspace(basis, op) {
     let m = basis.length;
     let images = basis.map(b => applySymmetryOperator(op, b));
@@ -449,7 +455,17 @@ export function diagonalizeInSubspace(basis, op) {
     if (m === 1) {
         return { vectors: [Float64Array.from(basis[0])], eigenvalues: [M[0][0]], leakage: 1 - Math.hypot(M[0][0][0], M[0][0][1]) };
     }
-    let c = 0.6180339887498949;
+    let best = null;
+    for (let c of HERMITIAN_MIX) {
+        let r = diagonalizeWithMix(basis, op, M, c);
+        if (!best || r.leakage < best.leakage) best = r;
+        if (best.leakage < 1e-8) break;
+    }
+    return best;
+}
+
+function diagonalizeWithMix(basis, op, M, c) {
+    let m = basis.length;
     // H_ab = (M_ab + conj(M_ba))/2 + c (M_ab - conj(M_ba))/(2i)
     let Hr = [], Hi = [];
     for (let a = 0; a < m; a++) {
@@ -473,7 +489,6 @@ export function diagonalizeInSubspace(basis, op) {
     }
     let { values, vectors } = jacobiSymmetric(S);
     let order = values.map((v, i) => i).sort((x, y) => values[x] - values[y]);
-    // complex coefficient vectors, then Gram-Schmidt in coefficient space
     let coeffs = order.map(k => {
         let v = new Float64Array(2 * m);
         for (let a = 0; a < m; a++) { v[2 * a] = vectors[a][k]; v[2 * a + 1] = vectors[a + m][k]; }
@@ -489,6 +504,7 @@ export function diagonalizeInSubspace(basis, op) {
         leakage = Math.max(leakage, 1 - Math.hypot(lam[0], lam[1]));
         return { v, lam };
     });
+    if (result.length < m) leakage = 1;
     return { vectors: result.map(r => r.v), eigenvalues: result.map(r => r.lam), leakage };
 }
 

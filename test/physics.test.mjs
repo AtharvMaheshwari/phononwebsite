@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
     angularMomentum, buildSymmetryOperator, applySymmetryOperator, inner, pamFromEigenvalue,
-    toEigenvector, detectVectorConvention
+    toEigenvector, detectVectorConvention, diagonalizeInSubspace
 } from '../src/phonon_physics.js';
 import { PhononPropertyCalculator } from '../src/phonon_properties.js';
 import { PhononJson } from '../src/phononjson.js';
@@ -102,5 +102,22 @@ test('silicon (phonopy data): atomic-phase convention detected, 4_1 screw PAM de
     for (let iq = start + 1; iq < end - 1; iq++) {
         assert.equal(ph.pam_order[iq], 4);
         assert.ok(ph.pam[iq].every(m => Number.isInteger(m)), `PAM undefined at ${iq}: ${ph.pam[iq]}`);
+    }
+});
+
+test('degenerate-subspace diagonalisation survives eigenphase collisions', () => {
+    // two atoms swapped by the operation: eigenphases s and s + pi. With the
+    // first Hermitian mixing constant c = 0.618 they collide when their sum is
+    // 2 atan(c); the routine must still return exact eigenvectors.
+    let phi0 = Math.atan(0.6180339887498949);
+    for (let sum of [2 * phi0, 2 * phi0 + 0.3, 0.1]) {
+        let s0 = (sum - Math.PI) / 2;
+        let ab = 2 * s0;
+        let op = { perm: Int32Array.from([1, 0]), phaseRe: Float64Array.from([Math.cos(ab), 1]),
+                   phaseIm: Float64Array.from([Math.sin(ab), 0]), Rcart: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] };
+        let e1 = new Float64Array(12); e1[0] = 1;
+        let e2 = new Float64Array(12); e2[6] = 1;
+        let r = diagonalizeInSubspace([e1, e2], op);
+        assert.ok(r.leakage < 1e-10, `leakage ${r.leakage} for phase sum ${sum}`);
     }
 });
