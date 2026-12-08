@@ -123,3 +123,18 @@ test('degenerate-subspace diagonalisation survives eigenphase collisions', () =>
         assert.ok(r.leakage < 1e-10, `leakage ${r.leakage} for phase sum ${sum}`);
     }
 });
+
+test('point group: a real C1 is C1, an unidentified group is null (not C1)', async () => {
+    const { identifyPointGroupSymbol } = await import('../src/symmetry.js');
+    const E = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    assert.equal(identifyPointGroupSymbol([E]), 'C1');
+    let warn = console.warn, warned = 0;
+    console.warn = () => { warned++; };
+    try {
+        // the identity twice (non-primitive cell) matches no point group
+        assert.equal(identifyPointGroupSymbol([E, E]), null);
+    } finally {
+        console.warn = warn;
+    }
+    assert.equal(warned, 1);
+});

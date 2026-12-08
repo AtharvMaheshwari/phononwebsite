@@ -194,6 +194,11 @@ export async function computeSymmetry(phonon) {
     };
 }
 
+/**
+ * Schoenflies symbol of the point group made of `rotations` (integer
+ * matrices), identified by counting the kinds of operations. Returns null
+ * (and logs a warning) when the counts match no crystallographic point group.
+ */
 export function identifyPointGroupSymbol(rotations) {
     let counts = { E:0, C2:0, C3:0, C4:0, C6:0, i:0, m:0, S3:0, S4:0, S6:0 };
     for (let R of rotations) {
@@ -252,5 +257,10 @@ export function identifyPointGroupSymbol(rotations) {
         "1,9,8,6,0,1,9,0,6,8": "Oh"
     };
     
-    return groups[sig] || "C1"; // fallback to C1 if somehow signature doesn't match
+    if (groups[sig]) return groups[sig];
+    // Not a crystallographic point group as counted here (e.g. operations
+    // repeated because the cell is not primitive): report it as unknown
+    // instead of guessing.
+    console.warn(`Point group not identified (counts of E,C2,C3,C4,C6,i,m,S3,S4,S6 = ${sig}); shown as unknown.`);
+    return null;
 }
