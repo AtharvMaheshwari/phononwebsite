@@ -1704,7 +1704,10 @@ export class SymmetryVisualizer {
         let extent = 5;
         for (let p of (this.crystal.atompos || [])) extent = Math.max(extent, p.length());
 
-        const COLORS = { rotation: 0xc026d3, mirror: 0x0891b2, inversion: 0xd97706, translation: 0x16a34a };
+        // One near-black ink for every symmetry element, so it stands out from
+        // the orange arrows, the grey atoms and the blue cell outline.
+        const INK = 0x111111;
+        const COLORS = { rotation: INK, mirror: INK, inversion: INK, translation: INK };
         let mat = (color, opacity = 0.95) => new THREE.MeshBasicMaterial({
             color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide
         });
@@ -1771,7 +1774,7 @@ export class SymmetryVisualizer {
         } else if (isMirror) {
             let normal = axis;
             let size = 2 * extent;
-            let fill = add(new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat(COLORS.mirror, 0.12)));
+            let fill = add(new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat(COLORS.mirror, 0.08)));
             fill.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
             let frame = add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(size, size)),
                 new THREE.LineBasicMaterial({ color: COLORS.mirror, transparent: true, opacity: 0.9, depthTest: false })));
