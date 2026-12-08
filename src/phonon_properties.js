@@ -178,26 +178,27 @@ export class PhononPropertyCalculator {
     }
 
     /**
-     * Compute everything in one pass over the q-points.
-     * Side effect: inside degenerate manifolds on segments with a rotation
-     * axis, phonon.vec is replaced by the symmetry-adapted (circularly
-     * polarised) basis, so that the animation, J and PAM all refer to the
-     * same modes. Frequencies and band order are never changed.
+     * The part of the analysis the animation depends on, run eagerly when a
+     * material is loaded: detect the vector and atomic-phase conventions and,
+     * inside degenerate manifolds on segments with a rotation axis, replace
+     * phonon.vec by the symmetry-adapted (circularly polarised) basis, so that
+     * the animation, J and PAM all refer to the same modes. Frequencies and
+     * band order are never changed. Side effects: phonon.vec and
+     * phonon.addatomphase.
+     *
+     * Returns { result, state }: `result` holds vector_convention and
+     * atom_phase_convention; `state` is what computeProperties() needs to
+     * finish the job later (the adapted eigenvectors, which cannot be
+     * recovered bit for bit from phonon.vec, and the D(g) eigenvalues that
+     * give the PAM). Both are null when there are no eigenvectors.
      */
-    computeAll() {
+    computeModes() {
         let phonon = this.phonon;
-        if (!phonon.vec || !phonon.vec.length || !phonon.eigenvalues) return {};
+        if (!phonon.vec || !phonon.vec.length || !phonon.eigenvalues) return { result: null, state: null };
 
         let nq = phonon.kpoints.length;
-        let nb = phonon.eigenvalues[0].length;
         let masses = getAtomMasses(phonon);
         let isDisplacement = detectVectorConvention(phonon, masses) === 'displacement';
-
-        let J = Array.from({ length: nq }, () => Array.from({ length: nb }, () => [0, 0, 0]));
-        let pam = Array.from({ length: nq }, () => new Array(nb).fill(null));
-        let pamRaw = Array.from({ length: nq }, () => new Array(nb).fill(null));
-        let pamOrder = new Array(nq).fill(null);
-        let pamAxis = new Array(nq).fill(null);
 
         let generatorAt = this.generatorsAlongPath();
         let sampleE = generatorAt.map((g, iq) => g.length && phonon.vec[iq] && (iq % 3 === 0 || (phonon.highsym_indices || []).includes(iq))
@@ -207,21 +208,21 @@ export class PhononPropertyCalculator {
         // the animation must use the same convention as the symmetry analysis
         phonon.addatomphase = atomPhase;
 
+        // q-index -> (band -> adapted eigenvector), for the replaced modes only
+        let adaptedE = new Map();
+        // q-index -> rotation used and D(g) eigenvalue of every band, or null
+        let pamAt = new Array(nq).fill(null);
+
         // adapted eigenvectors of the previous q-point: band index -> flat vector
         let previous = null;
         let leakageWarned = false;
-        let scratch = null;
         for (let iq = 0; iq < nq; iq++) {
             if (!phonon.vec[iq]) { previous = null; continue; }
             let q = phonon.kpoints[iq];
             if (!generatorAt[iq].length) {
-                // no symmetry analysis here: only J is needed now, and the
-                // eigenvectors only if the next q-point asks for them
+                // no symmetry analysis here: the eigenvectors are only needed
+                // if the next q-point asks for them for band matching
                 let modes = phonon.vec[iq];
-                for (let b = 0; b < nb; b++) {
-                    scratch = toEigenvector(modes[b], masses, isDisplacement, scratch);
-                    J[iq][b] = angularMomentum(scratch);
-                }
                 let lazy = [];
                 previous = (b) => b < modes.length ? (lazy[b] || (lazy[b] = toEigenvector(modes[b], masses, isDisplacement))) : undefined;
                 continue;
@@ -280,8 +281,8 @@ export class PhononPropertyCalculator {
             }
             if (chosen) {
                 let gen = chosen.gen;
-                pamOrder[iq] = gen.n;
-                pamAxis[iq] = gen.axis;
+                let bands = [], lambdas = [];
+                let adapted = null;
                 for (let { manifold, vectors, eigenvalues } of chosen.results) {
                     // keep band identity continuous: match adapted vectors to the
                     // previous q-point's vectors of the same band indices
@@ -304,19 +305,74 @@ export class PhononPropertyCalculator {
                     }
                     manifold.forEach((b, idx) => {
                         let k = assignment[idx];
-                        let p = pamFromEigenvalue(eigenvalues[k], q, gen.tN, gen.n);
-                        pam[iq][b] = p.integer;
-                        pamRaw[iq][b] = p.value;
+                        bands.push(b);
+                        lambdas.push(eigenvalues[k]);
                         if (manifold.length > 1) {
                             E[b] = vectors[k];
+                            if (!adapted) { adapted = new Map(); adaptedE.set(iq, adapted); }
+                            adapted.set(b, vectors[k]);
                             phonon.vec[iq][b] = fromEigenvector(vectors[k], masses, isDisplacement);
                         }
                     });
                 }
+                pamAt[iq] = { n: gen.n, axis: gen.axis, tN: gen.tN, bands, lambdas };
             }
-
-            for (let b = 0; b < nb; b++) J[iq][b] = angularMomentum(E[b]);
             previous = (b) => E[b];
+        }
+
+        for (let w of this.warnings) console.warn(w);
+
+        return {
+            result: {
+                vector_convention: isDisplacement ? 'displacement' : 'eigenvector',
+                atom_phase_convention: atomPhase
+            },
+            state: { masses, isDisplacement, adaptedE, pamAt }
+        };
+    }
+
+    /**
+     * The eigenvector-derived properties (J, helicity, cycloidicity, PAM),
+     * computed on demand from phonon.vec after computeModes() and the `state`
+     * it returned. Does not modify the phonon object.
+     */
+    computeProperties(state) {
+        let phonon = this.phonon;
+        if (!state || !phonon.vec || !phonon.vec.length || !phonon.eigenvalues) return {};
+
+        let nq = phonon.kpoints.length;
+        let nb = phonon.eigenvalues[0].length;
+        let { masses, isDisplacement, adaptedE, pamAt } = state;
+
+        let J = Array.from({ length: nq }, () => Array.from({ length: nb }, () => [0, 0, 0]));
+        let pam = Array.from({ length: nq }, () => new Array(nb).fill(null));
+        let pamRaw = Array.from({ length: nq }, () => new Array(nb).fill(null));
+        let pamOrder = new Array(nq).fill(null);
+        let pamAxis = new Array(nq).fill(null);
+
+        let scratch = null;
+        for (let iq = 0; iq < nq; iq++) {
+            let modes = phonon.vec[iq];
+            if (!modes) continue;
+            // the replaced modes use the adapted eigenvectors themselves, the
+            // others the eigenvectors of the (unchanged) modes
+            let adapted = adaptedE.get(iq);
+            for (let b = 0; b < nb; b++) {
+                let e = adapted && adapted.get(b);
+                if (!e) e = scratch = toEigenvector(modes[b], masses, isDisplacement, scratch);
+                J[iq][b] = angularMomentum(e);
+            }
+            let p = pamAt[iq];
+            if (p) {
+                let q = phonon.kpoints[iq];
+                pamOrder[iq] = p.n;
+                pamAxis[iq] = p.axis;
+                for (let i = 0; i < p.bands.length; i++) {
+                    let r = pamFromEigenvalue(p.lambdas[i], q, p.tN, p.n);
+                    pam[iq][p.bands[i]] = r.integer;
+                    pamRaw[iq][p.bands[i]] = r.value;
+                }
+            }
         }
 
         // helicity and cycloidicity need the Cartesian direction of q
@@ -330,10 +386,7 @@ export class PhononPropertyCalculator {
             cx.push(c.map(v => v[0])); cy.push(c.map(v => v[1])); cz.push(c.map(v => v[2]));
         }
 
-        for (let w of this.warnings) console.warn(w);
-
         return {
-            vector_convention: isDisplacement ? 'displacement' : 'eigenvector',
             angular_momentum_x: J.map(r => r.map(j => j[0])),
             angular_momentum_y: J.map(r => r.map(j => j[1])),
             angular_momentum_z: J.map(r => r.map(j => j[2])),
@@ -344,15 +397,36 @@ export class PhononPropertyCalculator {
             pam,
             pam_raw: pamRaw,
             pam_order: pamOrder,
-            pam_axis: pamAxis,
-            atom_phase_convention: atomPhase
+            pam_axis: pamAxis
+        };
+    }
+
+    /**
+     * computeModes() followed by computeProperties(): everything in one go,
+     * with the same side effects as computeModes().
+     */
+    computeAll() {
+        let { result, state } = this.computeModes();
+        if (!result) return {};
+        return {
+            vector_convention: result.vector_convention,
+            ...this.computeProperties(state),
+            atom_phase_convention: result.atom_phase_convention
         };
     }
 }
 
 // --------------------------------------------------------------------------
-// running computeAll() in a Web Worker
+// running the computation in a Web Worker, eagerly (modes) and on demand
+// (properties)
 // --------------------------------------------------------------------------
+
+/** The keys computeProperties() adds to the phonon object. */
+export const EIGENVECTOR_PROPERTY_KEYS = [
+    'angular_momentum_x', 'angular_momentum_y', 'angular_momentum_z', 'helicity',
+    'cycloidicity_x', 'cycloidicity_y', 'cycloidicity_z',
+    'pam', 'pam_raw', 'pam_order', 'pam_axis'
+];
 
 let propertyWorker = null;
 let propertyWorkerFailed = false;
@@ -387,7 +461,8 @@ function getPropertyWorker() {
     return propertyWorker;
 }
 
-function computeInWorker(phonon) {
+/** Post a 'modes' or 'properties' request with phonon.vec packed; null if no worker. */
+function computeInWorker(type, phonon, state = null) {
     let worker = getPropertyWorker();
     if (!worker) return null;
     let packed = packPhononForWorker(phonon);
@@ -396,7 +471,7 @@ function computeInWorker(phonon) {
     return new Promise((resolve, reject) => {
         propertyRequests.set(id, { resolve, reject });
         try {
-            worker.postMessage({ id, payload: packed.payload }, packed.transfer);
+            worker.postMessage({ id, type, payload: packed.payload, state }, packed.transfer);
         } catch (e) {
             // e.g. a field that cannot be cloned
             propertyRequests.delete(id);
@@ -405,38 +480,100 @@ function computeInWorker(phonon) {
     });
 }
 
-/**
- * Run PhononPropertyCalculator.computeAll() and apply its result to the phonon
- * object (Object.assign, plus the modes and phase convention computeAll()
- * itself updates). In a browser this runs in a Web Worker so that the page
- * stays responsive, and the phonon object is updated when the worker replies;
- * the result is identical to the synchronous computation, which is used
- * where Worker is not available (Node, tests) or if the worker fails.
- * Errors propagate as from the synchronous computation.
- */
-export async function computeAndApplyProperties(phonon) {
+async function inWorkerOrHere(type, phonon, state, here) {
     let pending = null;
     try {
-        pending = computeInWorker(phonon);
+        pending = computeInWorker(type, phonon, state);
     } catch (e) {
         pending = null;
     }
     if (pending) {
         try {
-            applyWorkerReply(phonon, await pending);
-            return;
+            return { reply: await pending };
         } catch (e) {
             console.warn('Phonon property worker unavailable; computing on the main thread:', e);
         }
     }
-    Object.assign(phonon, new PhononPropertyCalculator(phonon).computeAll());
+    return { local: here() };
+}
+
+// phonon object -> { modes, state, done, pending }: the outcome of the last
+// computeAndApplyModes() on it, and of the on-demand properties for it
+const sessions = new WeakMap();
+
+/**
+ * Run PhononPropertyCalculator.computeModes() and apply it to the phonon
+ * object: the symmetry-adapted modes in phonon.vec, phonon.addatomphase,
+ * vector_convention and atom_phase_convention. Properties computed for the
+ * previous modes are removed (ensureEigenvectorProperties() recomputes them).
+ * In a browser this runs in a Web Worker; the result is identical to the
+ * synchronous computation, used where Worker is not available (Node, tests)
+ * or if the worker fails. Errors propagate as from the synchronous computation.
+ */
+export function computeAndApplyModes(phonon) {
+    let session = { state: null, done: false, pending: null, modes: null };
+    sessions.set(phonon, session);
+    for (let key of EIGENVECTOR_PROPERTY_KEYS) delete phonon[key];
+    session.modes = (async () => {
+        let { reply, local } = await inWorkerOrHere('modes', phonon, null,
+            () => new PhononPropertyCalculator(phonon).computeModes());
+        if (sessions.get(phonon) !== session) return;   // superseded meanwhile
+        let state = reply ? applyWorkerReply(phonon, reply) : local.state;
+        if (!reply && local.result) Object.assign(phonon, local.result);
+        session.state = state;
+    })();
+    session.modes.catch(() => { if (sessions.get(phonon) === session) sessions.delete(phonon); });
+    return session.modes;
+}
+
+/** True when the properties (EIGENVECTOR_PROPERTY_KEYS) of the current modes are on the phonon object. */
+export function hasEigenvectorProperties(phonon) {
+    let session = phonon && sessions.get(phonon);
+    return !!(session && session.done);
+}
+
+/**
+ * Compute J, helicity, cycloidicity and PAM for the current modes, if not done
+ * yet, and attach them to the phonon object. Runs in the Web Worker when
+ * available; concurrent calls share one computation and the result is cached
+ * until computeAndApplyModes() runs again (new data). Resolves to true when
+ * the properties are attached, false when they are not available (no
+ * eigenvectors, failed analysis, or the data changed meanwhile). Never throws.
+ */
+export function ensureEigenvectorProperties(phonon) {
+    let session = phonon && sessions.get(phonon);
+    if (!session) return Promise.resolve(false);
+    if (session.done) return Promise.resolve(true);
+    if (!session.pending) {
+        session.pending = (async () => {
+            try {
+                await session.modes;
+                if (sessions.get(phonon) !== session || !session.state) return false;
+                let state = session.state;
+                let { reply, local } = await inWorkerOrHere('properties', phonon, state,
+                    () => new PhononPropertyCalculator(phonon).computeProperties(state));
+                if (sessions.get(phonon) !== session) return false;
+                Object.assign(phonon, reply ? reply.result : local);
+                session.done = true;
+                session.state = null;
+                return true;
+            } catch (e) {
+                console.error('Failed to compute eigenvector properties:', e);
+                session.pending = null;
+                return false;
+            }
+        })();
+    }
+    return session.pending;
 }
 
 /**
  * Entry point used by every loader: make sure the little groups of the path
- * are known, then compute all eigenvector-derived properties and attach them
- * to the phonon object. Never throws; failures are logged and leave the
- * properties unset.
+ * are known, then run the eager part of the eigenvector analysis
+ * (computeAndApplyModes: conventions and symmetry-adapted modes, which the
+ * animation uses). The properties themselves are computed on demand by
+ * ensureEigenvectorProperties(). Never throws; failures are logged and leave
+ * the properties unavailable.
  */
 export async function computeEigenvectorProperties(phonon, { ensureSymmetry = true } = {}) {
     try {
@@ -449,8 +586,8 @@ export async function computeEigenvectorProperties(phonon, { ensureSymmetry = tr
         console.error('Symmetry analysis failed; PAM will be unavailable:', e);
     }
     try {
-        await computeAndApplyProperties(phonon);
+        await computeAndApplyModes(phonon);
     } catch (e) {
-        console.error('Failed to compute eigenvector properties:', e);
+        console.error('Failed to analyse the eigenvectors:', e);
     }
 }

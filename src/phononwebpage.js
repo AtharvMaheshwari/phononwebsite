@@ -13,6 +13,7 @@ import * as utils from './utils.js';
 import { atomColorHexToCss, getAtomBadgeTextColor } from './atomcolors.js';
 import { renderLatticeTable, renderAtomPositionsTable } from './structureinfo.js';
 import { pamColor, PAM_UNDEFINED_COLOR } from './phononhighcharts.js';
+import { ensureEigenvectorProperties, hasEigenvectorProperties } from './phonon_properties.js';
 
 export class PhononWebpage {
 
@@ -221,11 +222,56 @@ export class PhononWebpage {
         
         dom_select.on('change', () => {
             this.heatmapProperty = dom_select.val();
-            this.runWithProgressFeedback(() => {
-                this.refreshDispersionAppearance();
-                this.updateSelectedModeInfoUI();
-            });
+            this.applyHeatmapProperty();
         });
+    }
+
+    /**
+     * Colour the band plot with the selected property. The eigenvector
+     * properties are computed on demand (in the property worker) the first
+     * time one is selected for the loaded data; meanwhile the dropdown shows a
+     * "computing" state. Returns a promise that resolves once the plot is
+     * refreshed.
+     */
+    applyHeatmapProperty() {
+        let refresh = () => this.runWithProgressFeedback(() => {
+            this.refreshDispersionAppearance();
+            this.updateSelectedModeInfoUI();
+        });
+        let phonon = this.phonon;
+        let property = this.heatmapProperty;
+        if (!phonon || !property || property === 'none' || hasEigenvectorProperties(phonon)) {
+            refresh();
+            return Promise.resolve();
+        }
+        this.setPropertyComputing(true);
+        let done = ensureEigenvectorProperties(phonon).then(() => {
+            this.setPropertyComputing(false);
+            // a material loaded meanwhile triggers its own computation
+            if (this.phonon === phonon) refresh();
+        });
+        this.propertyComputation = done;
+        return done;
+    }
+
+    setPropertyComputing(computing) {
+        this.propertyComputingCount = Math.max(0, (this.propertyComputingCount || 0) + (computing ? 1 : -1));
+        let busy = this.propertyComputingCount > 0;
+        let select = this.dom_heatmap_select;
+        if (select && select.length) {
+            select.prop('disabled', busy);
+            select.attr('aria-busy', busy ? 'true' : null);
+            select.css('cursor', busy ? 'wait' : '');
+            let label = typeof document !== 'undefined' ? document.querySelector('label[for="heatmap_property"]') : null;
+            if (label) {
+                if (label.dataset.idleText === undefined) label.dataset.idleText = label.textContent;
+                label.textContent = busy ? 'Properties (computing\u2026)' : label.dataset.idleText;
+            }
+        }
+        let progress = document.getElementById('progress');
+        if (progress && !this.loadingState) {
+            progress.style.width = busy ? '68%' : '0%';
+        }
     }
 
     setHeatmapColorbarDiv(dom_div) {
@@ -537,6 +583,10 @@ export class PhononWebpage {
             return;
         }
         this.update();
+        // a property is selected: compute it for the new data and recolour
+        if (this.heatmapProperty && this.heatmapProperty !== 'none' && !hasEigenvectorProperties(this.phonon)) {
+            this.applyHeatmapProperty();
+        }
     }
 
     getRepetitions() {
