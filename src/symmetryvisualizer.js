@@ -1651,49 +1651,29 @@ export class SymmetryVisualizer {
         let dl = this.labelEl.get(0);
         if (!dl) return;
         dl.replaceChildren();
-        let row = (term, value, cls) => {
-            let dt = document.createElement('dt');
-            dt.textContent = term;
-            let dd = document.createElement('dd');
-            dd.textContent = value;
-            if (cls) dd.className = cls;
-            dl.append(dt, dd);
-        };
         let note = (text) => {
             let dd = document.createElement('dd');
             dd.className = 'sym-note';
             dd.textContent = text;
             dl.append(dd);
         };
-        // Always the same rows (with — when undefined) and one note line,
-        // so the panel height, and with it the canvas, stays put.
-        // lambda, its phase and the PAM always refer to the full operation.
+        // Only a one-line note is shown (the eigenvalue, its phase and the
+        // PAM are not displayed). The slot is always present so the panel
+        // height, and with it the canvas, stays put.
         let L = this.currentLambda;
         let noteText = '';
         if (L) {
-            let [re, im] = L.value;
-            let fmt = (x) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(2);
-            row('Mode eigenvalue λ', `${fmt(re)} ${im < 0 ? '−' : '+'} ${Math.abs(im).toFixed(2)}i`);
-            row('Phase of λ', `${Math.round(L.phase * 180 / Math.PI)}°`);
-            if (L.pam && L.pam.integer !== null) {
-                row('Pseudo-angular momentum', `m = ${L.pam.integer} (mod ${L.order})`, 'sym-pam');
-            } else {
-                row('Pseudo-angular momentum', '—');
-            }
             if (L.degeneracy > 1) {
                 noteText = `Showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes.`;
             }
         } else {
-            row('Mode eigenvalue λ', '—');
-            row('Phase of λ', '—');
-            row('Pseudo-angular momentum', '—');
             // The dropdown lists only the little group of q, so the operator
-            // exists; lambda is missing only when D(g) maps the mode partly
-            // outside its degenerate manifold (leakage above tolerance).
-            noteText = 'λ is undefined here: the operation mixes this mode with bands more than 1 cm⁻¹ away (near-degeneracy or numerical noise).';
+            // exists; the mode is not mapped onto itself only when D(g) mixes
+            // it with bands outside its degenerate manifold.
+            noteText = 'This operation mixes the mode with bands more than 1 cm⁻¹ away, so the arrows will not match exactly.';
         }
         if (this.isPartOnly()) {
-            noteText = 'One part alone is not a symmetry; choose Both to compare with λ.';
+            noteText = 'One part alone is not a symmetry; choose Both to see the arrows match.';
         }
         note(noteText);
         this.layoutDock();

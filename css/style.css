@@ -711,7 +711,7 @@ ap {
 .sym-seg input:checked + span { background: #0369a1; color: #fff; }
 .sym-seg input:focus-visible + span { outline: 2px solid #0284c7; outline-offset: 1px; }
 
-/* Readout: fixed rows (λ, phase, PAM) and one note line keep its height stable */
+/* Readout: one note line, always present so the panel height stays stable */
 .sym-readout {
     margin: 8px 0 0; padding: 8px 0 0;
     display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; row-gap: 3px;
@@ -720,7 +720,6 @@ ap {
 .sym-readout dt { margin: 0; color: #64748b; font-weight: 500; }
 .sym-readout dd { margin: 0; color: #0f172a; font-weight: 600; font-variant-numeric: tabular-nums; }
 .sym-readout .sym-note { grid-column: 1 / -1; min-height: 1.4em; color: #475569; font-weight: 400; }
-.sym-readout .sym-pam { color: #0369a1; }
 
 .sym-row-options { flex-wrap: wrap; gap: 4px 14px; }
 .sym-check { display: inline-flex; align-items: center; gap: 5px; margin: 0; color: #334155; cursor: pointer; font-weight: 500; }

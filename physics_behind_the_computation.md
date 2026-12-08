@@ -383,7 +383,7 @@ The mode $\mathbf e$ is first symmetry-adapted to the selected operation (§6.2)
 * **Initial ghosts:** $\mathbf u_i$ at the original sites.
 * **Final ghosts:** $\lambda\,\mathbf u_j$ at the image sites, where $j$ is the atom on which $i$ lands.
 
-$D(g)\mathbf e=\lambda\mathbf e$ means exactly $R\,\mathbf u_i=\lambda\,\mathbf u_j$. So at the end of the animation **the moved arrows land on the final ghosts**. The browser test checks this for every operation of graphene at Γ and at K, and of silicon on Γ–X. The panel prints $\lambda$, its phase, and for proper rotations the PAM $m$ (mod $n$).
+$D(g)\mathbf e=\lambda\mathbf e$ means exactly $R\,\mathbf u_i=\lambda\,\mathbf u_j$. So at the end of the animation **the moved arrows land on the final ghosts**. The browser test checks this for every operation of graphene at Γ and at K, and of silicon on Γ–X. The panel does not print $\lambda$ itself; the PAM of the selected mode is shown by the Properties colouring of the band plot.
 
 How to read $\lambda$ physically: $\lambda=e^{-i\varphi}$ means the rotated pattern equals the original pattern **a fraction $\varphi/2\pi$ of a period later**. For a mode with PAM $m$ under a pure $C_n$, rotating the crystal by $2\pi/n$ is the same as waiting $m/n$ of a period. This is the most direct visual meaning of pseudo-angular momentum.
 
