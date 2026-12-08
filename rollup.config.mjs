@@ -52,6 +52,17 @@ export default [
         plugins,
     },
     {
+        input: 'src/bandconnectionworker.js',
+        output: [
+            {
+                format: 'es',
+                file: 'build/bandconnectionworker.js',
+                sourcemap: true,
+            }
+        ],
+        plugins,
+    },
+    {
         input: 'src/marchingcubesworker.js',
         output: [
             {

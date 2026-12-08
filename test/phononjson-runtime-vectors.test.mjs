@@ -91,14 +91,9 @@ describe('PhononJson runtime eigenvectors', () => {
     );
   });
 
-  it('keeps the Python-style continuous band connection across the full path', async () => {
+  it('connects bands within a segment and restarts in frequency order at each line break (as phonon.py does)', async () => {
     const phonon = new PhononJson();
 
-    let calls = [];
-    phonon.estimateRuntimeBandConnection = (prevEigenvectors, eigenvectors, prevBandOrder) => {
-      calls.push(prevBandOrder.slice());
-      return [1, 0, 2];
-    };
     phonon.convertComplexEigenvectorsToInternal = (vectors) => vectors;
     phonon.applyModeAmplitudeConventionToEigenvectors = (vectors) => vectors;
     phonon.normalizeEigenvectorSet = () => {};
@@ -109,29 +104,24 @@ describe('PhononJson runtime eigenvectors', () => {
     phonon.kpoints = [[0, 0, 0], [0.1, 0, 0], [0.1, 0, 0], [0, 0.1, 0]];
     phonon.line_breaks = [[0, 2], [2, 4]];
     phonon.vec = new Array(4).fill(null);
-    phonon.eigenvalues = [
-      [1, 2, 3],
-      [1, 2, 3],
-      [1, 2, 3],
-      [1, 2, 3],
-    ];
+    phonon.eigenvalues = null;
     phonon.dynamical_matrix = {};
 
-    phonon.solveRuntimeEigenSystem = async () => ({
-      eigenvectors: [
-        [[1, 0], [0, 0], [0, 0]],
-        [[0, 0], [1, 0], [0, 0]],
-        [[0, 0], [0, 0], [1, 0]],
-      ],
-      eigenvaluesCm1: [1, 2, 3],
-    });
+    const e = (i) => [0, 1, 2].map((k) => [k === i ? 1 : 0, 0]);
+    phonon.solveRuntimeEigenSystem = async (qIndex) => (qIndex === 0
+      ? { eigenvectors: [e(0), e(1), e(2)], eigenvaluesCm1: [1, 2, 3] }
+      // the branch with vector e(0) rises above the one with e(1)
+      : { eigenvectors: [e(1), e(0), e(2)], eigenvaluesCm1: [1.5, 2.5, 3] });
 
     await phonon.computeAllRuntimeEigenvectorsWithBandConnectionAsync();
 
-    assert.equal(calls.length, 3);
-    assert.deepEqual(calls[0], [0, 1, 2]);
-    assert.deepEqual(calls[1], [1, 0, 2]);
-    assert.deepEqual(calls[2], [1, 0, 2]);
+    assert.deepEqual(phonon.eigenvalues[0], [1, 2, 3]);
+    // q1: followed through the crossing by eigenvector
+    assert.deepEqual(phonon.eigenvalues[1], [2.5, 1.5, 3]);
+    assert.deepEqual(phonon.vec[1][0], e(0));
+    // q2 starts a new segment: frequency order again
+    assert.deepEqual(phonon.eigenvalues[2], [1.5, 2.5, 3]);
+    assert.deepEqual(phonon.eigenvalues[3], [1.5, 2.5, 3]);
   });
 
   it('supports Gonze NAC payloads through the isolated correction path', async () => {

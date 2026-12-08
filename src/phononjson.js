@@ -6,6 +6,7 @@ import { MaterialsProjectDB } from './mpdb.js';
 import { solveHermitianEigenSystem } from './dynamicalmatrix.js';
 import { computeAndApplyProperties, computeEigenvectorProperties } from './phonon_properties.js';
 import { computeSymmetry } from './symmetry.js';
+import { estimateBandConnectionStep, solveAndConnectRuntimeBands } from './bandconnection.js';
 
 var thz2cm1 = 33.35641;
 var ev2cm1 = 8065.73;
@@ -16,68 +17,10 @@ export class PhononJson {
         return 0.5;
     }
 
-    getComplexVectorOverlapAbs(left, right) {
-        let leftNorm2 = 0;
-        let rightNorm2 = 0;
-        for (let i = 0; i < left.length; i++) {
-            leftNorm2 += left[i][0] * left[i][0] + left[i][1] * left[i][1];
-            rightNorm2 += right[i][0] * right[i][0] + right[i][1] * right[i][1];
-        }
-        if (leftNorm2 <= 0 || rightNorm2 <= 0) {
-            return 0;
-        }
-        let norm = 1 / Math.sqrt(leftNorm2 * rightNorm2);
-        let real = 0;
-        let imag = 0;
-        for (let i = 0; i < left.length; i++) {
-            real += left[i][0] * right[i][0] + left[i][1] * right[i][1];
-            imag += left[i][0] * right[i][1] - left[i][1] * right[i][0];
-        }
-        return Math.sqrt(real * real + imag * imag) * norm;
-    }
-
     estimateRuntimeBandConnection(prevEigenvectors, eigenvectors, prevBandOrder) {
-        let metric = [];
-        for (let i = 0; i < prevEigenvectors.length; i++) {
-            let row = [];
-            for (let j = 0; j < eigenvectors.length; j++) {
-                row.push(this.getComplexVectorOverlapAbs(prevEigenvectors[i], eigenvectors[j]));
-            }
-            metric.push(row);
-        }
-
-        let connectionOrder = [];
-        for (let i = 0; i < metric.length; i++) {
-            let overlaps = metric[i];
-            let maxValue = -1;
-            let maxIndex = -1;
-            for (let candidateIndex = metric.length - 1; candidateIndex >= 0; candidateIndex--) {
-                let value = overlaps[candidateIndex];
-                if (connectionOrder.indexOf(candidateIndex) !== -1) {
-                    continue;
-                }
-                if (value > maxValue) {
-                    maxValue = value;
-                    maxIndex = candidateIndex;
-                }
-            }
-            if (maxIndex === -1) {
-                // Fallback to the first available index if overlap was completely zero
-                for (let fallback = 0; fallback < metric.length; fallback++) {
-                    if (connectionOrder.indexOf(fallback) === -1) {
-                        maxIndex = fallback;
-                        break;
-                    }
-                }
-            }
-            connectionOrder.push(maxIndex);
-        }
-
-        let bandOrder = [];
-        for (let i = 0; i < prevBandOrder.length; i++) {
-            bandOrder.push(connectionOrder[prevBandOrder[i]]);
-        }
-        return bandOrder;
+        // One step without history; the full path is connected by
+        // solveAndConnectRuntimeBands() (bandconnection.js).
+        return estimateBandConnectionStep(prevEigenvectors, eigenvectors, prevBandOrder);
     }
 
     warnRuntimeEigenvalueMismatch(qIndex, runtimeEigenvalues) {
@@ -125,42 +68,32 @@ export class PhononJson {
             return null;
         }
 
-        let rawEigenvectors = [];
-        let rawEigenvalues = [];
         let totalQpoints = this.kpoints.length;
-        for (let qIndex = 0; qIndex < this.kpoints.length; qIndex++) {
-            let eigenSystem = await this.solveRuntimeEigenSystem(qIndex);
-            rawEigenvectors.push(eigenSystem.eigenvectors);
-            rawEigenvalues.push(eigenSystem.eigenvaluesCm1);
-            if (progressCallback) {
-                progressCallback({
-                    phase: 'compute',
-                    loaded: qIndex + 1,
-                    total: totalQpoints,
-                });
-            }
-            if ((qIndex + 1) % 4 === 0 || qIndex + 1 === totalQpoints) {
-                await this.yieldForRuntimeSolve();
-            }
+        let qDirections = [];
+        for (let qIndex = 0; qIndex < totalQpoints; qIndex++) {
+            qDirections.push(this.getNacQDirection(qIndex));
         }
+        // Solve and connect the bands q-point by q-point (in a Web Worker in
+        // the browser); eigenvalues/vectors come back in solver order and
+        // connected.orders[q][branch] is the solver index shown as branch.
+        let connected = await solveAndConnectRuntimeBands({
+            payload: this.dynamical_matrix,
+            kpoints: this.kpoints,
+            qDirections: qDirections,
+            lineBreaks: this.line_breaks,
+            solve: (qIndex) => this.solveRuntimeEigenSystem(qIndex),
+            yieldFn: () => this.yieldForRuntimeSolve(),
+            progressCallback: progressCallback,
+        });
+        let rawEigenvectors = connected.eigenvectors;
+        let rawEigenvalues = connected.eigenvalues;
+        this.bandConnectionStats = connected.stats || null;
 
-        let bandOrder = null;
         let orderedEigenvectors = [];
         let orderedEigenvalues = [];
         let mismatchSummary = [];
         for (let qIndex = 0; qIndex < rawEigenvectors.length; qIndex++) {
-            if (qIndex === 0 || bandOrder === null) {
-                bandOrder = [];
-                for (let modeIndex = 0; modeIndex < rawEigenvectors[qIndex].length; modeIndex++) {
-                    bandOrder.push(modeIndex);
-                }
-            } else {
-                bandOrder = this.estimateRuntimeBandConnection(
-                    rawEigenvectors[qIndex - 1],
-                    rawEigenvectors[qIndex],
-                    bandOrder
-                );
-            }
+            let bandOrder = connected.orders[qIndex];
 
             let qOrderedEigenvectors = bandOrder.map((modeIndex) => rawEigenvectors[qIndex][modeIndex]);
             let qOrderedEigenvalues = bandOrder.map((modeIndex) => rawEigenvalues[qIndex][modeIndex]);
