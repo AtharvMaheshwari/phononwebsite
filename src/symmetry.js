@@ -27,8 +27,12 @@ export async function computeSymmetry(phonon) {
     let pos_ptr = spglib._malloc(3 * num_atom * 8);
     let typ_ptr = spglib._malloc(num_atom * 4);
     
-    let rot_ptr = spglib._malloc(192 * 9 * 4);
-    let trans_ptr = spglib._malloc(192 * 3 * 8);
+    // A cell has at most 48 operations per lattice point, and at most one
+    // lattice point per atom, so 48 * num_atom operations always fit
+    // (192 = the old fixed size, kept as a floor).
+    let max_size = Math.max(192, 48 * num_atom);
+    let rot_ptr = spglib._malloc(max_size * 9 * 4);
+    let trans_ptr = spglib._malloc(max_size * 3 * 8);
     
     let flat_lat = new Float64Array(9);
     for (let i=0; i<3; i++) {
@@ -56,9 +60,20 @@ export async function computeSymmetry(phonon) {
     let num_sym = spglib.ccall(
         'get_symmetry',
         'number',
-        ['number', 'number', 'number', 'number', 'number', 'number', 'number'],
-        [lat_ptr, pos_ptr, typ_ptr, num_atom, symprec, rot_ptr, trans_ptr]
+        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        [lat_ptr, pos_ptr, typ_ptr, num_atom, symprec, rot_ptr, trans_ptr, max_size]
     );
+    if (!(num_sym > 0)) {
+        // spglib found no operations (at least the identity always exists):
+        // report why instead of silently dropping the symmetry features
+        let reason = '';
+        if (typeof spglib._get_symmetry_error_message === 'function') {
+            let code = spglib.ccall('get_symmetry_error_code', 'number', [], []);
+            reason = ` (spglib error ${code}: ${spglib.ccall('get_symmetry_error_message', 'string', [], [])})`;
+        }
+        console.warn(`spglib returned ${num_sym} symmetry operations for ${num_atom} atoms${reason}; symmetry features are disabled for this structure.`);
+        num_sym = 0;
+    }
     
     let rotations = [];
     let translations = [];

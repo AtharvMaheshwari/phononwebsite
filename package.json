@@ -26,6 +26,7 @@
     "build": "sh ./scripts/build-debug.sh",
     "build:debug": "npm run build",
     "build:site": "sh ./scripts/build-site.sh",
+    "build:wasm": "sh ./scripts/build-spglib-wasm.sh",
     "test": "npm run build:site && node --test --test-force-exit test/*.test.mjs",
     "test:browser": "PLAYWRIGHT_SMOKE=1 node --test --test-force-exit test/browser-smoke.test.mjs",
     "test:py": "python3 -m pytest python/phononweb/tests -q",

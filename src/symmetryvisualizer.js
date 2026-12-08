@@ -13,6 +13,9 @@
 
 import * as THREE from 'three';
 import * as mat from './mat.js';
+import {
+    axisAngleOf, rotoreflectionPart, isRotoreflection, formatFraction, classifyOperationLabel
+} from './symmetrylabels.js';
 import { createCellLineObject } from './viewergeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
@@ -825,55 +828,8 @@ export class SymmetryVisualizer {
      * Returns { axis: THREE.Vector3, angle: Number (radians), isImproper: Boolean }
      */
     extractAxisAngle(R_cart) {
-        let detR = mat.matrix_determinant(R_cart);
-        let isImproper = (detR < 0);
-
-        // Work with proper part
-        let M = isImproper ? mat.matrix_scale(R_cart, -1) : R_cart;
-
-        let trace = M[0][0] + M[1][1] + M[2][2];
-        let cosAngle = (trace - 1.0) / 2.0;
-        cosAngle = Math.max(-1, Math.min(1, cosAngle)); // clamp
-
-        let angle = Math.acos(cosAngle);
-
-        let axis;
-        if (Math.abs(angle) < 1e-8) {
-            // Identity: no rotation. Pick arbitrary axis.
-            axis = new THREE.Vector3(0, 0, 1);
-            angle = 0;
-        } else if (Math.abs(angle - Math.PI) < 1e-8) {
-            // 180° rotation. Find axis from eigenvector of eigenvalue +1.
-            // (M + I) has rank ≤ 2; find the largest diagonal and solve.
-            let Mpi = [
-                [M[0][0] + 1, M[0][1], M[0][2]],
-                [M[1][0], M[1][1] + 1, M[1][2]],
-                [M[2][0], M[2][1], M[2][2] + 1]
-            ];
-            // Use the row with the largest norm
-            let best = 0;
-            let bestNorm = 0;
-            for (let i = 0; i < 3; i++) {
-                let n = Mpi[i][0]*Mpi[i][0] + Mpi[i][1]*Mpi[i][1] + Mpi[i][2]*Mpi[i][2];
-                if (n > bestNorm) { bestNorm = n; best = i; }
-            }
-            let v = Mpi[best];
-            let vn = Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-            axis = new THREE.Vector3(v[0]/vn, v[1]/vn, v[2]/vn);
-        } else {
-            // General case: axis from skew-symmetric part
-            let ax = M[2][1] - M[1][2];
-            let ay = M[0][2] - M[2][0];
-            let az = M[1][0] - M[0][1];
-            let an = Math.sqrt(ax*ax + ay*ay + az*az);
-            if (an < 1e-12) {
-                axis = new THREE.Vector3(0, 0, 1);
-            } else {
-                axis = new THREE.Vector3(ax/an, ay/an, az/an);
-            }
-        }
-
-        return { axis, angle, isImproper };
+        let { axis, angle, isImproper } = axisAngleOf(R_cart);
+        return { axis: new THREE.Vector3(...axis), angle, isImproper };
     }
 
     /**
@@ -924,153 +880,17 @@ export class SymmetryVisualizer {
     }
 
     formatFraction(x) {
-        if (Math.abs(x) < 1e-6) return '0';
-        for (let d = 1; d <= 12; d++) {
-            let nmr = Math.round(x * d);
-            if (Math.abs(x * d - nmr) < 1e-4) return d === 1 ? `${nmr}` : `${nmr}/${d}`;
-        }
-        return x.toFixed(3);
+        return formatFraction(x);
     }
 
+    /**
+     * Label of {R | t}; see classifyOperationLabel (symmetrylabels.js). For a
+     * rotoreflection pass the axis of R = σ_h · C(axis, +2π/n).
+     */
     classifyOperation(R_frac, t_frac, axis) {
-        let detR = Math.round(
-            R_frac[0][0]*(R_frac[1][1]*R_frac[2][2] - R_frac[2][1]*R_frac[1][2]) -
-            R_frac[0][1]*(R_frac[1][0]*R_frac[2][2] - R_frac[1][2]*R_frac[2][0]) +
-            R_frac[0][2]*(R_frac[1][0]*R_frac[2][1] - R_frac[1][1]*R_frac[2][0])
-        );
-        let tr = Math.round(R_frac[0][0] + R_frac[1][1] + R_frac[2][2]);
-
-        // Only the intrinsic (origin-independent) translation is shown:
-        // a screw part for rotations, a glide part for mirrors. t_frac here is
-        // that intrinsic part (see seitzDecomposition).
-        let hasTranslation = (Math.abs(t_frac[0]) > 1e-6 ||
-                              Math.abs(t_frac[1]) > 1e-6 ||
-                              Math.abs(t_frac[2]) > 1e-6);
-        let tVec = `(${t_frac.map(x => this.formatFraction(x)).join(', ')})`;
-        let tLabel = '';
-        if (hasTranslation) {
-            tLabel = (detR === 1 ? ' screw ' : ' glide ') + tVec;
-        }
-        let axisFlipped = false;
-        
-        let formatAxis = (ax) => {
-            if (!ax) return "";
-            
-            // Try to convert to fractional Miller indices
-            let phonon = this.crystal ? this.crystal.phonon : null;
-            if (phonon && phonon.lat) {
-                let A = mat.matrix_transpose(phonon.lat);
-                let A_inv = mat.matrix_inverse(A);
-                if (A_inv) {
-                    let u = A_inv[0][0]*ax.x + A_inv[0][1]*ax.y + A_inv[0][2]*ax.z;
-                    let v = A_inv[1][0]*ax.x + A_inv[1][1]*ax.y + A_inv[1][2]*ax.z;
-                    let w = A_inv[2][0]*ax.x + A_inv[2][1]*ax.y + A_inv[2][2]*ax.z;
-                    let u_orig = u;
-                    let v_orig = v;
-                    let w_orig = w;
-                    
-                    let maxVal = Math.max(Math.abs(u), Math.abs(v), Math.abs(w));
-                    if (maxVal > 1e-6) {
-                        u /= maxVal;
-                        v /= maxVal;
-                        w /= maxVal;
-                    }
-                    
-                    let bestMult = 1;
-                    for (let m = 1; m <= 12; m++) {
-                        let diff = Math.abs(u*m - Math.round(u*m)) + Math.abs(v*m - Math.round(v*m)) + Math.abs(w*m - Math.round(w*m));
-                        if (diff < 1e-4) {
-                            bestMult = m;
-                            break;
-                        }
-                    }
-                    
-                    let iu = Math.round(u * bestMult);
-                    let iv = Math.round(v * bestMult);
-                    let iw = Math.round(w * bestMult);
-                    
-                    // Check if the lattice is hexagonal/trigonal
-                    let isHex = false;
-                    let lat = phonon.lat;
-                    if (lat) {
-                        let a = Math.sqrt(lat[0][0]*lat[0][0] + lat[0][1]*lat[0][1] + lat[0][2]*lat[0][2]);
-                        let b = Math.sqrt(lat[1][0]*lat[1][0] + lat[1][1]*lat[1][1] + lat[1][2]*lat[1][2]);
-                        let dot = lat[0][0]*lat[1][0] + lat[0][1]*lat[1][1] + lat[0][2]*lat[1][2];
-                        let gamma = Math.acos(dot / (a*b)) * 180 / Math.PI;
-                        // Hexagonal: a=b, gamma=120 or 60, and c perpendicular to a and b
-                        // (without the last condition an fcc primitive cell would qualify)
-                        let c3 = lat[2];
-                        let cPerp = Math.abs(lat[0][0]*c3[0] + lat[0][1]*c3[1] + lat[0][2]*c3[2]) < 1e-3 * a * Math.hypot(...c3) &&
-                                    Math.abs(lat[1][0]*c3[0] + lat[1][1]*c3[1] + lat[1][2]*c3[2]) < 1e-3 * b * Math.hypot(...c3);
-                        if (cPerp && Math.abs(a - b) < 1e-3 && (Math.abs(gamma - 120) < 1e-3 || Math.abs(gamma - 60) < 1e-3)) {
-                            isHex = true;
-                        }
-                    }
-                    
-                    if (isHex) {
-                        let U = (2*u_orig - v_orig)/3;
-                        let V = (2*v_orig - u_orig)/3;
-                        let T = -(U + V);
-                        let W = w_orig;
-                        
-                        let maxValHex = Math.max(Math.abs(U), Math.abs(V), Math.abs(T), Math.abs(W));
-                        if (maxValHex > 1e-6) {
-                            U /= maxValHex; V /= maxValHex; T /= maxValHex; W /= maxValHex;
-                        }
-                        
-                        let bestMultHex = 1;
-                        for (let m = 1; m <= 12; m++) {
-                            let diff = Math.abs(U*m - Math.round(U*m)) + Math.abs(V*m - Math.round(V*m)) + Math.abs(T*m - Math.round(T*m)) + Math.abs(W*m - Math.round(W*m));
-                            if (diff < 1e-4) { bestMultHex = m; break; }
-                        }
-                        let iU = Math.round(U * bestMultHex);
-                        let iV = Math.round(V * bestMultHex);
-                        let iT = Math.round(T * bestMultHex);
-                        let iW = Math.round(W * bestMultHex);
-                        
-                        if (iU < 0 || (iU === 0 && iV < 0) || (iU === 0 && iV === 0 && iT < 0) || (iU === 0 && iV === 0 && iT === 0 && iW < 0)) {
-                            iU = -iU; iV = -iV; iT = -iT; iW = -iW;
-                            axisFlipped = true;
-                        }
-                        return `[${iU} ${iV} ${iT} ${iW}]`;
-                    }
-                    
-                    // Standardize sign: first non-zero should be positive
-                    if (iu < 0 || (iu === 0 && iv < 0) || (iu === 0 && iv === 0 && iw < 0)) {
-                        iu = -iu; iv = -iv; iw = -iw;
-                        axisFlipped = true;
-                    }
-                    
-                    // Formatting negative numbers with an overline would be nice, but standard minus is fine
-                    return `[${iu} ${iv} ${iw}]`;
-                }
-            }
-
-            // Fallback to Cartesian
-            let x = Math.abs(ax.x) < 1e-4 ? 0 : ax.x;
-            let y = Math.abs(ax.y) < 1e-4 ? 0 : ax.y;
-            let z = Math.abs(ax.z) < 1e-4 ? 0 : ax.z;
-            return `[${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}]`;
-        };
-        let axLabel = axis ? ` ∥ ${formatAxis(axis)}` : '';
-        let perpLabel = axis ? ` ⟂ ${formatAxis(axis)}` : '';
-        // rotation sense (counter-clockwise = +) about the axis as printed
-        let sense = axisFlipped ? '⁻' : '⁺';
-
-        if (detR === 1) {
-            if (tr === 3)  return hasTranslation ? 'Translation ' + tVec : 'E (Identity)';
-            if (tr === -1) return 'C₂ (180°)' + axLabel + tLabel;
-            if (tr === 0)  return `C₃${sense} (${axisFlipped ? -120 : 120}°)` + axLabel + tLabel;
-            if (tr === 1)  return `C₄${sense} (${axisFlipped ? -90 : 90}°)` + axLabel + tLabel;
-            if (tr === 2)  return `C₆${sense} (${axisFlipped ? -60 : 60}°)` + axLabel + tLabel;
-        } else if (detR === -1) {
-            if (tr === -3) return 'i (Inversion)';
-            if (tr === 1)  return 'σ (Mirror)' + perpLabel + tLabel;
-            if (tr === -2) return `S₃${sense}` + axLabel;
-            if (tr === -1) return `S₄${sense}` + axLabel;
-            if (tr === 0)  return `S₆${sense}` + axLabel;
-        }
-        return 'Unknown operation';
+        let lat = this.crystal && this.crystal.phonon ? this.crystal.phonon.lat : null;
+        let ax = axis ? [axis.x, axis.y, axis.z] : null;
+        return classifyOperationLabel(R_frac, t_frac, ax, lat);
     }
 
     // ─────────────────────────────────────────────
@@ -1124,12 +944,21 @@ export class SymmetryVisualizer {
                 t_cart = this.fractionalToCartesianTranslation(t_frac, lat);
             }
 
+            // Rotoreflection S_n: R = -C(axis, angle) = sigma_h C(-axis, pi - angle),
+            // with sigma_h the reflection through the plane perpendicular to
+            // the axis. Use the axis -axis, about which the rotation part is
+            // +2pi/n, so that the label, the arc of the element glyph, the
+            // animation and the look-along view all refer to the same
+            // decomposition S_n = sigma_h C_n (Schoenflies convention).
+            let rotoAngle = 0;
+            if (isRotoreflection(R_frac)) {
+                let part = rotoreflectionPart([axis.x, axis.y, axis.z], angle);
+                axis = new THREE.Vector3(...part.axis);
+                rotoAngle = part.angle;
+            }
+
             // Human-readable label (intrinsic translation only)
             let label = this.classifyOperation(R_frac, seitz.tParFrac, axis);
-
-            // Rotoinversion S_n: R = -C(axis, angle) = sigma_h C(axis, angle - pi),
-            // with sigma_h the reflection through the plane perpendicular to the axis
-            let rotoAngle = label.startsWith('S') ? angle - Math.PI : 0;
 
             this.cartesianOps.push({
                 R_frac,
@@ -1991,8 +1820,10 @@ export class SymmetryVisualizer {
                 }
             } else {
                 // arc over the rotation angle, in the rotation sense about +axis
+                // (for S_n: the rotation part C(axis, rotoAngle) of sigma_h C_n)
+                let arcAngle = op.isImproper ? op.rotoAngle : op.angle;
                 let steps = 32;
-                for (let k = 0; k <= steps; k++) pts.push(pointOnCircle(r, op.angle * k / steps));
+                for (let k = 0; k <= steps; k++) pts.push(pointOnCircle(r, arcAngle * k / steps));
             }
             curveTube(pts, m);
         }
