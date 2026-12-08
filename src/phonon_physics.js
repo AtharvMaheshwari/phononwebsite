@@ -207,14 +207,17 @@ export function detectVectorConvention(phonon, masses) {
  * One mode of phonon.vec ([natoms][3][re,im]) -> normalized mass-weighted
  * eigenvector, flat Float64Array [re0, im0, re1, im1, ...] of length 6*natoms.
  */
-export function toEigenvector(modeVec, masses, isDisplacement) {
+export function toEigenvector(modeVec, masses, isDisplacement, target = null) {
     let n = modeVec.length;
-    let out = new Float64Array(6 * n);
+    // `target` (optional): a Float64Array of length 6*natoms to fill instead of allocating
+    let out = target && target.length === 6 * n ? target : new Float64Array(6 * n);
     let norm = 0;
     for (let k = 0; k < n; k++) {
         let s = isDisplacement ? Math.sqrt(masses[k]) : 1;
+        let atom = modeVec[k];
         for (let x = 0; x < 3; x++) {
-            let re = modeVec[k][x][0] * s, im = modeVec[k][x][1] * s;
+            let c = atom[x];
+            let re = c[0] * s, im = c[1] * s;
             out[6 * k + 2 * x] = re;
             out[6 * k + 2 * x + 1] = im;
             norm += re * re + im * im;
@@ -324,8 +327,12 @@ export function angularMomentum(e) {
  * with q + G = R^{-T} q (reduced coordinates).
  *
  * Returns null if R does not leave q invariant (mod G) or if an atom has no image.
+ *
+ * `mapping` (optional) is the result of symmetryAtomMapping(phonon, Rfrac, tau, tol)
+ * for the same operation; it does not depend on q, so callers that build the
+ * operator at many q-points can compute it once and pass it in.
  */
-export function buildSymmetryOperator(phonon, Rfrac, tau, qRed, atomPhaseConvention, tol = 1e-3) {
+export function buildSymmetryOperator(phonon, Rfrac, tau, qRed, atomPhaseConvention, tol = 1e-3, mapping = undefined) {
     let pos = phonon.atom_pos_red;
     let lat = phonon.lat;
     let n = pos.length;
@@ -336,58 +343,90 @@ export function buildSymmetryOperator(phonon, Rfrac, tau, qRed, atomPhaseConvent
         return null;
     }
     let qPlusG = [qRed[0] + G[0], qRed[1] + G[1], qRed[2] + G[2]];
-    let types = phonon.atom_numbers || phonon.atomic_numbers || null;
+    if (mapping === undefined) mapping = symmetryAtomMapping(phonon, Rfrac, tau, tol);
+    if (!mapping) return null;
+    let { perm, T } = mapping;
 
-    let perm = new Int32Array(n);
     let phaseRe = new Float64Array(n);
     let phaseIm = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-        let rp = mat3Vec(Rfrac, pos[i]);
-        rp = [rp[0] + tau[0], rp[1] + tau[1], rp[2] + tau[2]];
-        let best = -1, bestDist = Infinity, bestT = null;
-        for (let j = 0; j < n; j++) {
-            if (types && types[j] !== types[i]) continue;
-            let d = [rp[0] - pos[j][0], rp[1] - pos[j][1], rp[2] - pos[j][2]];
-            let T = d.map(Math.round);
-            let f = [d[0] - T[0], d[1] - T[1], d[2] - T[2]];
-            let fc = [0, 1, 2].map(x => f[0] * lat[0][x] + f[1] * lat[1][x] + f[2] * lat[2][x]);
-            let dist = Math.hypot(fc[0], fc[1], fc[2]);
-            if (dist < bestDist) { bestDist = dist; best = j; bestT = T; }
-        }
-        if (best < 0 || bestDist > tol * 10 + 1e-2) return null;
-        perm[i] = best;
         let angle;
         if (atomPhaseConvention) {
-            angle = 2 * Math.PI * (dot3(G, pos[best]) - dot3(qPlusG, tau));
+            angle = 2 * Math.PI * (dot3(G, pos[perm[i]]) - dot3(qPlusG, tau));
         } else {
-            angle = -2 * Math.PI * dot3(qPlusG, bestT);
+            angle = -2 * Math.PI * dot3(qPlusG, T[i]);
         }
         phaseRe[i] = Math.cos(angle);
         phaseIm[i] = Math.sin(angle);
     }
     return {
         perm, phaseRe, phaseIm,
-        Rcart: cartesianRotation(Rfrac, lat),
+        Rcart: mapping.Rcart || cartesianRotation(Rfrac, lat),
         Rfrac, tau, G, q: qRed
     };
+}
+
+/**
+ * The q-independent part of D(g) for g = {R|tau}: the atom permutation perm
+ * (R r_i + tau = r_perm(i) + T_i) with the lattice vectors T_i, and R in
+ * Cartesian coordinates. Returns null if an atom has no image.
+ */
+export function symmetryAtomMapping(phonon, Rfrac, tau, tol = 1e-3) {
+    let pos = phonon.atom_pos_red;
+    let lat = phonon.lat;
+    let n = pos.length;
+    let types = phonon.atom_numbers || phonon.atomic_numbers || null;
+
+    let perm = new Int32Array(n);
+    let T = new Array(n);
+    for (let i = 0; i < n; i++) {
+        let rp = mat3Vec(Rfrac, pos[i]);
+        rp = [rp[0] + tau[0], rp[1] + tau[1], rp[2] + tau[2]];
+        let best = -1, bestDist = Infinity, bestT = null;
+        for (let j = 0; j < n; j++) {
+            if (types && types[j] !== types[i]) continue;
+            let d0 = rp[0] - pos[j][0], d1 = rp[1] - pos[j][1], d2 = rp[2] - pos[j][2];
+            let T0 = Math.round(d0), T1 = Math.round(d1), T2 = Math.round(d2);
+            let f0 = d0 - T0, f1 = d1 - T1, f2 = d2 - T2;
+            let dist = Math.hypot(
+                f0 * lat[0][0] + f1 * lat[1][0] + f2 * lat[2][0],
+                f0 * lat[0][1] + f1 * lat[1][1] + f2 * lat[2][1],
+                f0 * lat[0][2] + f1 * lat[1][2] + f2 * lat[2][2]);
+            if (dist < bestDist) { bestDist = dist; best = j; bestT = [T0, T1, T2]; }
+        }
+        if (best < 0 || bestDist > tol * 10 + 1e-2) return null;
+        perm[i] = best;
+        T[i] = bestT;
+    }
+    return { perm, T, Rcart: cartesianRotation(Rfrac, lat) };
 }
 
 /** (D e) for a flat eigenvector e. */
 export function applySymmetryOperator(op, e) {
     let out = new Float64Array(e.length);
     let R = op.Rcart;
-    for (let i = 0; i < op.perm.length; i++) {
-        let j = op.perm[i];
-        let pr = op.phaseRe[i], pi = op.phaseIm[i];
-        for (let a = 0; a < 3; a++) {
-            let re = 0, im = 0;
-            for (let b = 0; b < 3; b++) {
-                re += R[a][b] * e[6 * i + 2 * b];
-                im += R[a][b] * e[6 * i + 2 * b + 1];
-            }
-            out[6 * j + 2 * a] = pr * re - pi * im;
-            out[6 * j + 2 * a + 1] = pr * im + pi * re;
-        }
+    let R00 = R[0][0], R01 = R[0][1], R02 = R[0][2];
+    let R10 = R[1][0], R11 = R[1][1], R12 = R[1][2];
+    let R20 = R[2][0], R21 = R[2][1], R22 = R[2][2];
+    let perm = op.perm, phaseRe = op.phaseRe, phaseIm = op.phaseIm;
+    for (let i = 0; i < perm.length; i++) {
+        let o = 6 * perm[i], s = 6 * i;
+        let pr = phaseRe[i], pi = phaseIm[i];
+        let xr = e[s], xi = e[s + 1], yr = e[s + 2], yi = e[s + 3], zr = e[s + 4], zi = e[s + 5];
+        // same summation order as sum_b R[a][b] e_b starting from 0
+        let re, im;
+        re = 0; re += R00 * xr; re += R01 * yr; re += R02 * zr;
+        im = 0; im += R00 * xi; im += R01 * yi; im += R02 * zi;
+        out[o] = pr * re - pi * im;
+        out[o + 1] = pr * im + pi * re;
+        re = 0; re += R10 * xr; re += R11 * yr; re += R12 * zr;
+        im = 0; im += R10 * xi; im += R11 * yi; im += R12 * zi;
+        out[o + 2] = pr * re - pi * im;
+        out[o + 3] = pr * im + pi * re;
+        re = 0; re += R20 * xr; re += R21 * yr; re += R22 * zr;
+        im = 0; im += R20 * xi; im += R21 * yi; im += R22 * zi;
+        out[o + 4] = pr * re - pi * im;
+        out[o + 5] = pr * im + pi * re;
     }
     return out;
 }

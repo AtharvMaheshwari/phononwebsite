@@ -4,7 +4,7 @@ import * as mat from './mat.js';
 import pako from 'pako';
 import { MaterialsProjectDB } from './mpdb.js';
 import { solveHermitianEigenSystem } from './dynamicalmatrix.js';
-import { PhononPropertyCalculator, computeEigenvectorProperties } from './phonon_properties.js';
+import { computeAndApplyProperties, computeEigenvectorProperties } from './phonon_properties.js';
 import { computeSymmetry } from './symmetry.js';
 
 var thz2cm1 = 33.35641;
@@ -213,7 +213,7 @@ export class PhononJson {
         }
 
         this.eigenvalues = solution.eigenvalues;
-        this.invalidateEigenvectorCaches();
+        await this.invalidateEigenvectorCaches();
         return true;
     }
 
@@ -358,10 +358,13 @@ export class PhononJson {
     invalidateEigenvectorCaches() {
         this.atomTypeWeightsCache = null;
         // eigenvectors changed: recompute J, helicity, cycloidicity and PAM
-        // (symmetry of the path is unchanged, so it is not recomputed here)
+        // (symmetry of the path is unchanged, so it is not recomputed here).
+        // Runs in a Web Worker when available; the returned promise resolves
+        // once the results are on this object.
         if (this.vec && this.vec.length && this.vec[0]) {
-            Object.assign(this, new PhononPropertyCalculator(this).computeAll());
+            return computeAndApplyProperties(this);
         }
+        return Promise.resolve();
     }
 
     canComputeEigenvectorsOnDemand() {

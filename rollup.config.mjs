@@ -41,6 +41,17 @@ export default [
         plugins,
     },
     {
+        input: 'src/phononpropertiesworker.js',
+        output: [
+            {
+                format: 'es',
+                file: 'build/phononpropertiesworker.js',
+                sourcemap: true,
+            }
+        ],
+        plugins,
+    },
+    {
         input: 'src/marchingcubesworker.js',
         output: [
             {
