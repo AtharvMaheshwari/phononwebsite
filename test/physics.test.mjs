@@ -13,7 +13,7 @@ import {
     angularMomentum, buildSymmetryOperator, applySymmetryOperator, inner, pamFromEigenvalue,
     toEigenvector, detectVectorConvention, diagonalizeInSubspace
 } from '../src/phonon_physics.js';
-import { PhononPropertyCalculator } from '../src/phonon_properties.js';
+import { PhononPropertyCalculator, ensureEigenvectorProperties } from '../src/phonon_properties.js';
 import { PhononJson } from '../src/phononjson.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,6 +24,8 @@ async function loadMaterial(rel) {
     let text = rel.endsWith('.gz') ? zlib.gunzipSync(fs.readFileSync(file)).toString() : fs.readFileSync(file, 'utf8');
     let phonon = new PhononJson();
     await new Promise((resolve) => phonon.getFromJson(JSON.parse(text), resolve));
+    // J, helicity and PAM are computed on demand (as when picked in the plot)
+    await ensureEigenvectorProperties(phonon);
     return phonon;
 }
 
@@ -120,4 +122,19 @@ test('degenerate-subspace diagonalisation survives eigenphase collisions', () =>
         let r = diagonalizeInSubspace([e1, e2], op);
         assert.ok(r.leakage < 1e-10, `leakage ${r.leakage} for phase sum ${sum}`);
     }
+});
+
+test('point group: a real C1 is C1, an unidentified group is null (not C1)', async () => {
+    const { identifyPointGroupSymbol } = await import('../src/symmetry.js');
+    const E = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    assert.equal(identifyPointGroupSymbol([E]), 'C1');
+    let warn = console.warn, warned = 0;
+    console.warn = () => { warned++; };
+    try {
+        // the identity twice (non-primitive cell) matches no point group
+        assert.equal(identifyPointGroupSymbol([E, E]), null);
+    } finally {
+        console.warn = warn;
+    }
+    assert.equal(warned, 1);
 });

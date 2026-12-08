@@ -1,16 +1,18 @@
 /*
- * Moving PhononPropertyCalculator.computeAll() to a Web Worker
- * (src/phononpropertiesworker.js) and back.
+ * Moving PhononPropertyCalculator.computeModes() and computeProperties() to a
+ * Web Worker (src/phononpropertiesworker.js) and back.
  *
- * The worker receives the fields computeAll() reads, with phonon.vec packed
- * into one Float64Array, runs the same computeAll() and sends back its result,
- * the modes computeAll() replaced in phonon.vec (symmetry-adapted degenerate
- * modes) and the phase convention it set. Numbers go through Float64Arrays and
- * structured clone, so they arrive unchanged: applying the reply gives the
- * same phonon object as running computeAll() on the main thread.
+ * The worker receives the fields they read, with phonon.vec packed into one
+ * Float64Array. For computeModes() it sends back the result, the state needed
+ * later by computeProperties(), the modes computeModes() replaced in
+ * phonon.vec (symmetry-adapted degenerate modes) and the phase convention it
+ * set; for computeProperties() (which also receives that state) just the
+ * result. Numbers go through Float64Arrays and structured clone, so they
+ * arrive unchanged: applying a reply gives the same phonon object as running
+ * the computation on the main thread.
  */
 
-// everything computeAll() reads besides phonon.vec (see phonon_properties.js and phonon_physics.js)
+// everything computeModes()/computeProperties() read besides phonon.vec (see phonon_properties.js and phonon_physics.js)
 export const PROPERTY_INPUT_FIELDS = [
     'kpoints', 'eigenvalues', 'lat', 'atom_pos_red', 'atom_numbers', 'atomic_numbers',
     'masses', 'natoms', 'addatomphase', 'highsym_indices', 'highsym_qpts', 'qindex',
@@ -18,7 +20,7 @@ export const PROPERTY_INPUT_FIELDS = [
 ];
 
 /**
- * Pack the inputs of computeAll(). Returns null when phonon.vec does not have
+ * Pack the inputs of computeModes()/computeProperties(). Returns null when phonon.vec does not have
  * the regular [q][band][atom][xyz][re,im] shape (the caller then computes on
  * the main thread).
  */
@@ -101,12 +103,13 @@ export function unpackPhonon(payload) {
 }
 
 /**
- * Worker side: run `compute(phonon)` (computeAll) and build the reply with the
- * result and the modes of phonon.vec it replaced.
+ * Worker side: run `compute(phonon)` (computeModes, returning { result, state })
+ * and build the reply with its result, its state and the modes of phonon.vec
+ * it replaced.
  */
 export function computeForTransfer(phonon, compute) {
     let original = phonon.vec.map(modes => modes && modes.slice());
-    let result = compute(phonon);
+    let { result, state } = compute(phonon);
     let index = [];
     for (let iq = 0; iq < original.length; iq++) {
         if (!original[iq]) continue;
@@ -120,17 +123,21 @@ export function computeForTransfer(phonon, compute) {
     for (let i = 0; i < index.length; i += 2) o = modeToFlat(phonon.vec[index[i]][index[i + 1]], data, o);
     let replaced = { index: Int32Array.from(index), na, data };
     return {
-        reply: { result, replaced, addatomphase: phonon.addatomphase },
+        reply: { result, state, replaced, addatomphase: phonon.addatomphase },
         transfer: [replaced.index.buffer, data.buffer]
     };
 }
 
-/** Main thread: apply a worker reply to the phonon object, as computeAll() + Object.assign would. */
+/**
+ * Main thread: apply a computeForTransfer() reply to the phonon object, as
+ * computeModes() + Object.assign(phonon, result) would. Returns the state.
+ */
 export function applyWorkerReply(phonon, reply) {
     let { index, na, data } = reply.replaced;
     for (let i = 0; i < index.length; i += 2) {
         phonon.vec[index[i]][index[i + 1]] = modeFromFlat(data, (i / 2) * na * 6, na);
     }
     if (phonon.addatomphase !== reply.addatomphase) phonon.addatomphase = reply.addatomphase;
-    Object.assign(phonon, reply.result);
+    if (reply.result) Object.assign(phonon, reply.result);
+    return reply.state;
 }

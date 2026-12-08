@@ -4,7 +4,7 @@ import * as mat from './mat.js';
 import pako from 'pako';
 import { MaterialsProjectDB } from './mpdb.js';
 import { solveHermitianEigenSystem } from './dynamicalmatrix.js';
-import { computeAndApplyProperties, computeEigenvectorProperties } from './phonon_properties.js';
+import { computeAndApplyModes, computeEigenvectorProperties } from './phonon_properties.js';
 import { computeSymmetry } from './symmetry.js';
 import { estimateBandConnectionStep, solveAndConnectRuntimeBands } from './bandconnection.js';
 
@@ -290,12 +290,13 @@ export class PhononJson {
 
     invalidateEigenvectorCaches() {
         this.atomTypeWeightsCache = null;
-        // eigenvectors changed: recompute J, helicity, cycloidicity and PAM
-        // (symmetry of the path is unchanged, so it is not recomputed here).
-        // Runs in a Web Worker when available; the returned promise resolves
-        // once the results are on this object.
+        // eigenvectors changed: redo the symmetry adaptation of the modes and
+        // drop J, helicity, cycloidicity and PAM, which are recomputed on
+        // demand (symmetry of the path is unchanged, so it is not recomputed
+        // here). Runs in a Web Worker when available; the returned promise
+        // resolves once the adapted modes are on this object.
         if (this.vec && this.vec.length && this.vec[0]) {
-            return computeAndApplyProperties(this);
+            return computeAndApplyModes(this);
         }
         return Promise.resolve();
     }

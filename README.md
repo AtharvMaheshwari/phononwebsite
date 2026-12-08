@@ -200,6 +200,7 @@ Then open one of:
 Useful commands:
 
 - `npm run build:site` builds the deployable website output
+- `npm run build:wasm` rebuilds `src/spglib.wasm` and `src/spglib.js` from `wasm/` (needs emscripten; see `scripts/build-spglib-wasm.sh`)
 - `npm run generate:index` regenerates `build/index.html` from `README.md` and `ref_index.html`
 - `npm test` runs the JavaScript test suite
 - `npm run test:py` runs the Python test suite

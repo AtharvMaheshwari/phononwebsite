@@ -143,10 +143,13 @@ symViz.bindReferenceDOM(
     $('#sym-reference-sync-btn'),
     $('#sym-reference-header')
 );
-// Make sure refV updates when the main crystal updates
-const originalUpdate = v.update.bind(v);
-v.update = function(phononweb) {
-    originalUpdate(phononweb);
+// Keep refV in step with the main crystal, but build it only while its popup
+// is open: an update made while it is hidden is remembered and applied when
+// the popup is opened.
+const refPopup = $('#sym-reference-popup');
+let refPendingUpdate = null;   // phononweb of the last main update not yet applied to refV
+const updateReference = (phononweb) => {
+    refPendingUpdate = null;
     // Copy necessary properties and update
     refV.shading = v.shading;
     refV.lines = v.lines;
@@ -154,6 +157,16 @@ v.update = function(phononweb) {
     refV.update(phononweb);
     symViz.createReferenceAxesAndPlanes();
 };
+const originalUpdate = v.update.bind(v);
+v.update = function(phononweb) {
+    originalUpdate(phononweb);
+    if (refPopup.is(':visible')) updateReference(phononweb);
+    else refPendingUpdate = phononweb;
+};
+// bound after bindReferenceDOM's handler, which shows the popup first
+$('#sym-show-reference-btn').on('click', () => {
+    if (refPendingUpdate && refPopup.is(':visible')) updateReference(refPendingUpdate);
+});
 // Deactivate symmetry animator when material changes
 p.onMaterialChanged = () => symViz.onMaterialChanged();
 // Auto-close symmetry reference viewer when q-point/mode is changed

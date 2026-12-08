@@ -4,11 +4,13 @@
 # This file is part of the phononwebsite project
 #
 """ Read phonon dispersion from quantum espresso """
+import re
 from math import pi
 import numpy as np
 from phononweb.pw import PwIn
 from phononweb.phonon import Phonon
 from phononweb.units import bohr_angstroem, atomic_numbers
+from phononweb.lattice import rec_lat, car_red
 
 class QePhonon(Phonon):
     """

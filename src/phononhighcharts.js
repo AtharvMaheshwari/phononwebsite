@@ -49,6 +49,8 @@ export class PhononHighcharts {
                 let dist = this.value;
                 
                 let formatPG = function(pg) {
+                    // null: the symmetry analysis could not identify the group
+                    if (pg === null) return '<span title="point group not identified">?</span>';
                     if (!pg) return '';
                     // Convert "D6h" to "D<sub>6h</sub>"
                     return pg.replace(/^([A-Z])([0-9a-z]+)$/, '$1<sub>$2</sub>');
