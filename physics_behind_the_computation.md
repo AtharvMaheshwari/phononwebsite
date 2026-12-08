@@ -408,7 +408,7 @@ The JavaScript (sparse operator, Jacobi diagonalisation) and the Python referenc
 ## 10. Limitations and open points
 
 * **Performance.** The property calculation scales roughly as $N^2$ per $\mathbf q$, because of the atom matching in $D(g)$. It takes about 0.25 s for 16 atoms and up to about 30 s for 144 atoms × 189 $\mathbf q$-points. For phonondb files that store force constants, the browser first solves the eigenproblem (upstream code), which took about 5 min for 144 atoms in Node. Both run on the main thread; moving them to a Web Worker, and computing lazily, is the next step.
-* **spglib buffer.** The WASM wrapper allocates room for 192 operations. That is enough for primitive cells but not for large supercells, and a rebuild needs emscripten (not installed here).
+* **spglib buffer.** The operation buffers are sized from the cell, 48 × (number of atoms) operations, so supercells and conventional cells (e.g. 384 operations for a 2×2×2 Si supercell) are handled. If spglib still returns no operations, a console warning gives spglib's error message. The WASM is rebuilt with `npm run build:wasm` (emscripten).
 * **Magnetic moments** of phonons are not computed in the browser. The options were removed from the menu.
 * **Supercell ghosts.** Atoms whose image falls outside the drawn supercell have no final ghost.
 * **Undefined PAM** (grey) is expected on low-symmetry lines. It also appears wherever the input data break the symmetry by more than the tolerances above.
