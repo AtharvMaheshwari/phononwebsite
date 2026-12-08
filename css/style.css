@@ -695,14 +695,31 @@ ap {
     color: #475569; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 
+/* Part selector of two-step operations (screw, glide, rotoinversion) */
+.sym-seg {
+    flex: none; display: inline-flex; padding: 3px; gap: 2px;
+    border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc;
+}
+.sym-seg[hidden] { display: none; }
+.sym-seg label { position: relative; margin: 0; }
+.sym-seg span {
+    display: block; min-width: 2.2em; padding: 2px 8px; border-radius: 4px;
+    text-align: center; color: #475569; font-weight: 600; white-space: nowrap;
+    cursor: pointer; transition: background-color 0.15s ease-out, color 0.15s ease-out;
+}
+.sym-seg span:hover { background: #e2e8f0; color: #0f172a; }
+.sym-seg input:checked + span { background: #0369a1; color: #fff; }
+.sym-seg input:focus-visible + span { outline: 2px solid #0284c7; outline-offset: 1px; }
+
+/* Readout: fixed rows (λ, phase, PAM) and one note line keep its height stable */
 .sym-readout {
-    margin: 8px 0 0; padding: 8px 10px;
+    margin: 8px 0 0; padding: 8px 0 0;
     display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; row-gap: 3px;
-    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
+    border-top: 1px solid #e2e8f0;
 }
 .sym-readout dt { margin: 0; color: #64748b; font-weight: 500; }
 .sym-readout dd { margin: 0; color: #0f172a; font-weight: 600; font-variant-numeric: tabular-nums; }
-.sym-readout .sym-note { grid-column: 1 / -1; color: #475569; font-weight: 400; }
+.sym-readout .sym-note { grid-column: 1 / -1; min-height: 1.4em; color: #475569; font-weight: 400; }
 .sym-readout .sym-pam { color: #0369a1; }
 
 .sym-row-options { flex-wrap: wrap; gap: 4px 14px; }

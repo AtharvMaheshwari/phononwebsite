@@ -125,6 +125,8 @@ export class SymmetryVisualizer {
         this.currentOpIndex = -1;
         this.sliderRotValue = 0.0;
         this.sliderTransValue = 0.0;
+        // Two-step operations: 'both' parts together, or 'part1' / 'part2' alone
+        this.stepMode = 'both';
 
         // Ghost lattice meshes (THREE objects added to scene)
         this.ghostMeshes = [];
@@ -174,9 +176,21 @@ export class SymmetryVisualizer {
 
         // Close and "look along axis" buttons inside the docked panel
         if (this.panelEl) {
-            this.panelEl.find('[data-sym-close]').on('click', () => this.deactivate());
+            this.panelEl.find('[data-sym-close]').on('click', () => this.close());
+            this.panelEl.on('keydown', (e) => {
+                if (e.key === 'Escape' && this.active) {
+                    e.preventDefault();
+                    this.close();
+                }
+            });
             this.viewAxisBtn = this.panelEl.find('#sym-view-axis-btn');
             this.viewAxisBtn.on('click', () => this.viewAlongAxis());
+            // Two-step operations (screw, glide, S_n): animate one part or both
+            this.stepModeEl = this.panelEl.find('#sym-step-mode');
+            this.stepModeEl.on('change', 'input[type=radio]', (e) => {
+                this.stepMode = e.target.value;
+                this.applyStepMode();
+            });
             if (typeof ResizeObserver !== 'undefined') {
                 new ResizeObserver(() => { if (this.active) this.layoutDock(); }).observe(this.panelEl.get(0));
             }
@@ -186,9 +200,11 @@ export class SymmetryVisualizer {
         if (this.toggleBtn) {
             this.toggleBtn.on('click', () => {
                 if (this.active) {
-                    this.deactivate();
+                    this.close();
                 } else {
                     this.activate();
+                    // the toggle is hidden while the viewer is open
+                    if (this.active && this.dropdownEl) this.dropdownEl.trigger('focus');
                 }
             });
         }
@@ -219,15 +235,20 @@ export class SymmetryVisualizer {
             });
         }
         
-        // Checkbox: toggle ghost atoms
+        // Checkbox: toggle ghost atoms (ghost bonds depend on it; the
+        // arrows do not)
         if (this.ghostAtomsCheckboxEl) {
             this.ghostAtomsCheckboxEl.on('change', () => {
                 let isChecked = this.ghostAtomsCheckboxEl.is(':checked');
                 if (!isChecked && this.bondsCheckboxEl) {
+                    this.savedBondsChecked = this.bondsCheckboxEl.is(':checked');
                     this.bondsCheckboxEl.prop('checked', false);
                     this.bondsCheckboxEl.prop('disabled', true);
                 } else if (this.bondsCheckboxEl) {
                     this.bondsCheckboxEl.prop('disabled', false);
+                    if (typeof this.savedBondsChecked === 'boolean') {
+                        this.bondsCheckboxEl.prop('checked', this.savedBondsChecked);
+                    }
                 }
                 this.refreshGhostLattice();
             });
@@ -240,7 +261,7 @@ export class SymmetryVisualizer {
             });
         }
 
-        // Checkbox: toggle planes and axes
+        // Checkbox: Cartesian axes (AxesHelper and XY/YZ/ZX grids)
         if (this.planesCheckboxEl) {
             this.planesCheckboxEl.on('change', () => {
                 let isChecked = this.planesCheckboxEl.is(':checked');
@@ -260,13 +281,23 @@ export class SymmetryVisualizer {
                 } else {
                     this.stopAutoplay();
                 }
+                this.updatePlayLabel();
             });
         }
+    }
+
+    /** Visually hidden text of the play button: the action it performs. */
+    updatePlayLabel() {
+        if (!this.autoplayCheckboxEl) return;
+        let playing = this.autoplayCheckboxEl.is(':checked');
+        $(`label[for="${this.autoplayCheckboxEl.attr('id')}"] .sym-visually-hidden`).text(playing ? 'Pause' : 'Play');
     }
 
     bindReferenceDOM(refCrystal, showBtn, popupEl, closeBtn, syncBtn, headerEl) {
         this.refCrystal = refCrystal;
         this.refPopupEl = popupEl;
+        this.refShowBtn = showBtn;
+        this.refShowBtnLabel = showBtn ? showBtn.text() : '';
 
         if (showBtn) {
             showBtn.on('click', () => {
@@ -449,11 +480,23 @@ export class SymmetryVisualizer {
         if (this.toggleBtn) this.toggleBtn.hide();
         this.layoutDock();
 
-        // Auto-select the first non-identity operation
-        let firstNonIdentity = this.cartesianOps.findIndex(op => op.label !== 'E (Identity)');
-        if (firstNonIdentity < 0) firstNonIdentity = 0;
-        if (this.dropdownEl) this.dropdownEl.val(firstNonIdentity);
-        this.selectOperation(firstNonIdentity);
+        // Auto-select the first non-identity operation offered in the
+        // dropdown (the little group of q), falling back to the identity
+        let firstOp = this.cartesianOps.findIndex(op => op.label === 'E (Identity)');
+        if (this.dropdownEl) {
+            let options = this.dropdownEl[0].options;
+            for (let i = 0; i < options.length; i++) {
+                let val = parseInt(options[i].value, 10);
+                if (val >= 0 && this.cartesianOps[val] && this.cartesianOps[val].label !== 'E (Identity)') {
+                    firstOp = val;
+                    break;
+                }
+            }
+            if (firstOp >= 0) this.dropdownEl.val(firstOp);
+        }
+        if (firstOp < 0) firstOp = 0;
+        this.selectOperation(firstOp);
+        this.updatePlayLabel();
 
         // Add axes and planes
         this.createAxesAndPlanes();
@@ -493,9 +536,13 @@ export class SymmetryVisualizer {
             this.crystal.updateDynamicTransforms();
         }
 
-        // Hide UI panel
+        // Hide UI panel and the reference crystal popup
         if (this.panelEl) this.panelEl.hide();
         if (this.toggleBtn) this.toggleBtn.show();
+        if (this.refPopupEl && this.refPopupEl.is(':visible')) {
+            this.refPopupEl.hide();
+            if (this.refShowBtn) this.refShowBtn.text(this.refShowBtnLabel);
+        }
         this.layoutDock();
 
         // Trigger a render
@@ -503,8 +550,14 @@ export class SymmetryVisualizer {
         this.crystal.startAnimationLoop();
     }
 
+    /** Close from the panel (button, Esc or toggle): focus returns to the toggle. */
+    close() {
+        this.deactivate();
+        if (this.toggleBtn) this.toggleBtn.trigger('focus');
+    }
+
     // ─────────────────────────────────────────────
-    // AXES AND PLANES (Feature 1)
+    // CARTESIAN AXES (AxesHelper and XY/YZ/ZX grids)
     // ─────────────────────────────────────────────
 
     createAxesAndPlanes() {
@@ -1074,6 +1127,10 @@ export class SymmetryVisualizer {
             // Human-readable label (intrinsic translation only)
             let label = this.classifyOperation(R_frac, seitz.tParFrac, axis);
 
+            // Rotoinversion S_n: R = -C(axis, angle) = sigma_h C(axis, angle - pi),
+            // with sigma_h the reflection through the plane perpendicular to the axis
+            let rotoAngle = label.startsWith('S') ? angle - Math.PI : 0;
+
             this.cartesianOps.push({
                 R_frac,
                 t_frac,
@@ -1082,6 +1139,7 @@ export class SymmetryVisualizer {
                 axis,
                 angle,
                 isImproper,
+                rotoAngle,
                 label,
                 order: seitz.order,
                 t_intrinsic: seitz.tPar,
@@ -1194,7 +1252,13 @@ export class SymmetryVisualizer {
         if (this.viewAxisBtn) {
             let hasAxis = op.angle > 1e-4 || (op.isImproper && !op.label.startsWith('i'));
             this.viewAxisBtn.prop('disabled', !hasAxis);
+            let viewLabel = op.label.startsWith('σ') ? 'Look along the mirror normal' : 'Look along the rotation axis';
+            this.viewAxisBtn.attr({ title: viewLabel, 'aria-label': viewLabel });
         }
+
+        // a new operation starts with both parts animated together
+        this.stepMode = 'both';
+        this.syncStepControl(op);
 
         // Create ghost lattice
         this.currentLambda = null;
@@ -1247,7 +1311,8 @@ export class SymmetryVisualizer {
             this.createGhostLattice();
             let op = this.cartesianOps[this.currentOpIndex];
             if (op) {
-                this.applyInterpolatedOperation(op, this.sliderRotValue, this.sliderTransValue);
+                this.syncStepControl(op);
+                this.applyInterpolatedOperation(op, ...this.stepProgress());
                 this.drawSymmetryElement(op);
                 this.updateEigenvalueLabel();
             }
@@ -1260,12 +1325,21 @@ export class SymmetryVisualizer {
         this.crystal.startAnimationLoop();
     }
 
+    /**
+     * Ghost bonds follow their checkbox. The final ghosts (atoms, bonds and
+     * lambda-weighted arrows) belong to the full operation and are hidden
+     * while only one part of a two-step operation is animated.
+     */
     refreshGhostBondsVisibility() {
         if (!this.ghostMeshes) return;
         let show = this.bondsCheckboxEl ? this.bondsCheckboxEl.is(':checked') : true;
+        let partOnly = this.isPartOnly();
         for (let mesh of this.ghostMeshes) {
+            let isFinal = mesh.userData.final === true;
             if (mesh.name === 'symmetry-ghost-bond') {
-                mesh.visible = show;
+                mesh.visible = show && !(isFinal && partOnly);
+            } else if (isFinal) {
+                mesh.visible = !partOnly;
             }
         }
         this.crystal.needsRender = true;
@@ -1278,13 +1352,89 @@ export class SymmetryVisualizer {
         if (this.currentOpIndex < 0) return;
 
         let op = this.cartesianOps[this.currentOpIndex];
-        this.applyInterpolatedOperation(op, this.sliderRotValue, this.sliderTransValue);
+        this.applyInterpolatedOperation(op, ...this.stepProgress());
         this.updateProgressText();
 
         this.crystal.needsRender = true;
         this.crystal.startAnimationLoop();
     }
 
+    // ─────────────────────────────────────────────
+    // TWO-STEP OPERATIONS (screw, glide, rotoinversion)
+    // ─────────────────────────────────────────────
+
+    /**
+     * The two parts of a two-step operation, or null for single-step ones:
+     *   screw axis     rotation, then the intrinsic translation t
+     *   glide plane    mirror, then the intrinsic translation t
+     *   rotoinversion  S_n = sigma_h C(rotoAngle): rotation, then the reflection
+     *                  through the plane perpendicular to the axis
+     */
+    twoStepParts(op) {
+        if (!op) return null;
+        let ti = op.t_intrinsic || [0, 0, 0];
+        let hasT = Math.hypot(ti[0], ti[1], ti[2]) > 1e-4;
+        if (op.label.startsWith('S') && Math.abs(op.rotoAngle) > 1e-4) {
+            let n = Math.round(2 * Math.PI / Math.abs(op.rotoAngle));
+            let sub = String(n).replace(/\d/g, (d) => '₀₁₂₃₄₅₆₇₈₉'[d]);
+            return { kind: 'rotoinversion', part1: 'C' + sub, part2: 'σₕ' };
+        }
+        if (op.label.startsWith('σ') && hasT) return { kind: 'glide', part1: 'σ', part2: 't' };
+        if (!op.isImproper && op.angle > 1e-4 && hasT) {
+            return { kind: 'screw', part1: op.label.split(' ')[0], part2: 't' };
+        }
+        return null;
+    }
+
+    /** True while one part of a two-step operation is animated on its own. */
+    isPartOnly() {
+        let op = this.cartesianOps && this.cartesianOps[this.currentOpIndex];
+        return this.stepMode !== 'both' && !!this.twoStepParts(op);
+    }
+
+    /**
+     * Progress of the two parts for the current slider value and mode:
+     * [rotation or mirror part, translation or (for S_n) reflection part].
+     */
+    stepProgress() {
+        let a = this.sliderRotValue || 0, b = this.sliderTransValue || 0;
+        if (!this.isPartOnly()) return [a, b];
+        return this.stepMode === 'part1' ? [a, 0] : [0, b];
+    }
+
+    /** Show the part selector for two-step operations, named after their parts. */
+    syncStepControl(op) {
+        let parts = this.twoStepParts(op);
+        if (!parts) this.stepMode = 'both';
+        let el = this.stepModeEl;
+        if (!el || !el.length) return;
+        el.prop('hidden', !parts);
+        if (parts) {
+            el.find('[data-sym-part="part1"]').text(parts.part1);
+            el.find('[data-sym-part="part2"]').text(parts.part2);
+        }
+        el.find(`input[value="${this.stepMode}"]`).prop('checked', true);
+    }
+
+    applyStepMode() {
+        this.refreshGhostBondsVisibility();
+        let op = this.cartesianOps && this.cartesianOps[this.currentOpIndex];
+        if (!op) return;
+        this.applyInterpolatedOperation(op, ...this.stepProgress());
+        this.updateProgressText();
+        this.updateEigenvalueLabel();
+        this.crystal.needsRender = true;
+        this.crystal.startAnimationLoop();
+    }
+
+    /**
+     * Move the atoms and arrows part of the way through `op`.
+     * tRot drives the linear part (rotation, mirror or inversion; for a
+     * rotoinversion only its rotation C(rotoAngle)), tTrans the intrinsic
+     * screw/glide translation (for a rotoinversion: the reflection sigma_h).
+     * A rotoinversion follows a continuous path: rotate by tRot * rotoAngle
+     * about the axis and scale the component along the axis by 1 - 2 tTrans.
+     */
     applyInterpolatedOperation(op, tRot, tTrans) {
         if (!this.crystal.atomobjects || !this.crystal.atompos) return;
 
@@ -1292,13 +1442,23 @@ export class SymmetryVisualizer {
         let center = this.crystal.geometricCenter;
 
         let quat_full = new THREE.Quaternion();
+        let isRoto = !!this.twoStepParts(op) && op.label.startsWith('S');
+        let rotoAxis = op.axis.clone().normalize();
+        let reflScale = 1 - 2 * tTrans;
 
         if (!op.isImproper) {
             let quat_target = new THREE.Quaternion();
             quat_target.setFromAxisAngle(op.axis, op.angle);
             let quat_identity = new THREE.Quaternion();
             quat_full.slerpQuaternions(quat_identity, quat_target, tRot);
+        } else if (isRoto) {
+            quat_full.setFromAxisAngle(rotoAxis, tRot * op.rotoAngle);
         }
+        // linear part of the interpolated rotoinversion
+        let applyRoto = (v) => {
+            v.applyQuaternion(quat_full);
+            v.addScaledVector(rotoAxis, (reflScale - 1) * v.dot(rotoAxis));
+        };
 
         for (let i = 0; i < nAtoms; i++) {
             let eqPos = this.crystal.atompos[i];
@@ -1309,8 +1469,11 @@ export class SymmetryVisualizer {
             let pivot = new THREE.Vector3(op.pivot[0], op.pivot[1], op.pivot[2]);
             let truePos = new THREE.Vector3().copy(eqPos).add(center).sub(pivot);
 
-            if (op.isImproper) {
-                // Linear interpolation for improper operations
+            if (isRoto) {
+                applyRoto(truePos);
+            } else if (op.isImproper) {
+                // Linear interpolation for mirrors and inversion (the point
+                // moves straight through the element)
                 let rx = truePos.x, ry = truePos.y, rz = truePos.z;
                 let R = op.R_cart;
                 
@@ -1331,10 +1494,12 @@ export class SymmetryVisualizer {
             newPos.copy(truePos).add(pivot).sub(center);
 
             // 3. Apply the intrinsic (screw / glide) translation
-            let tx = op.t_intrinsic[0], ty = op.t_intrinsic[1], tz = op.t_intrinsic[2];
-            newPos.x += tTrans * tx;
-            newPos.y += tTrans * ty;
-            newPos.z += tTrans * tz;
+            if (!isRoto) {
+                let tx = op.t_intrinsic[0], ty = op.t_intrinsic[1], tz = op.t_intrinsic[2];
+                newPos.x += tTrans * tx;
+                newPos.y += tTrans * ty;
+                newPos.z += tTrans * tz;
+            }
 
             // Update atom position
             this.crystal.atomobjects[i].position.copy(newPos);
@@ -1373,7 +1538,10 @@ export class SymmetryVisualizer {
                 let v_orig = new THREE.Vector3(vx, vy, vz);
                 let v_interp = new THREE.Vector3();
 
-                if (op.isImproper) {
+                if (isRoto) {
+                    v_interp.copy(v_orig);
+                    applyRoto(v_interp);
+                } else if (op.isImproper) {
                     let R = op.R_cart;
                     let targetVx = R[0][0]*vx + R[0][1]*vy + R[0][2]*vz;
                     let targetVy = R[1][0]*vx + R[1][1]*vy + R[1][2]*vz;
@@ -1593,29 +1761,51 @@ export class SymmetryVisualizer {
         this.crystal.startAnimationLoop();
     }
 
-    /** Text next to the progress slider: how far the operation has been applied. */
+    /**
+     * Text next to the progress slider: how far the operation has been
+     * applied, with signed angles (rotation sense about the axis as labelled).
+     * For two-step operations it follows the selected part(s).
+     */
     updateProgressText() {
         let el = this.sliderRotLabel;
         let op = this.cartesianOps && this.cartesianOps[this.currentOpIndex];
         if (!el || !el.length || !op) return;
-        let t = this.sliderRotValue || 0;
+        let [a, b] = this.stepProgress();
         let ti = op.t_intrinsic || [0, 0, 0];
         let shift = Math.hypot(ti[0], ti[1], ti[2]);
-        let shiftText = shift > 1e-4 ? ` + ${(t * shift).toFixed(2)} Å` : '';
-        let text;
+        let num = (x) => (x < 0 ? '−' : '') + Math.abs(x);
+        // the label prints the axis with a sign convention; ⁻ means the
+        // rotation is negative about that printed axis
+        let sense = op.label.includes('⁻') ? -1 : 1;
+        let rotText = (t, rad) => {
+            let full = sense * Math.round(rad * 180 / Math.PI);
+            return `${num(Math.round(t * full))}° of ${num(full)}°`;
+        };
+        let shiftText = (t) => `${(t * shift).toFixed(2)} of ${shift.toFixed(2)} Å`;
+        let pct = (t) => `${Math.round(t * 100)}%`;
+
+        let first, second = null;
         if (op.label.startsWith('E')) {
-            text = 'Identity';
+            first = 'Identity';
         } else if (op.label.startsWith('Translation')) {
-            text = `Shift ${(t * shift).toFixed(2)} Å`;
-        } else if (!op.isImproper) {
-            let deg = Math.round(op.angle * 180 / Math.PI);
-            text = `${Math.round(t * deg)}° of ${deg}°${shiftText}`;
+            first = `Shift ${shiftText(a)}`;
         } else if (op.label.startsWith('i')) {
-            text = `Inversion ${Math.round(t * 100)}%`;
+            first = `Inversion ${pct(a)}`;
         } else if (op.label.startsWith('σ')) {
-            text = `Reflection ${Math.round(t * 100)}%${shiftText}`;
+            first = `Reflection ${pct(a)}`;
+            if (shift > 1e-4) second = shiftText(b);
+        } else if (op.isImproper) {
+            first = rotText(a, op.rotoAngle);
+            second = `σₕ ${pct(b)}`;
         } else {
-            text = `Rotoinversion ${Math.round(t * 100)}%`;
+            first = rotText(a, op.angle);
+            if (shift > 1e-4) second = shiftText(b);
+        }
+        let text;
+        if (this.isPartOnly()) {
+            text = this.stepMode === 'part1' ? first : second;
+        } else {
+            text = second ? `${first} + ${second}` : first;
         }
         el.text(text);
     }
@@ -1646,7 +1836,11 @@ export class SymmetryVisualizer {
             dd.textContent = text;
             dl.append(dd);
         };
+        // Always the same rows (with — when undefined) and one note line,
+        // so the panel height, and with it the canvas, stays put.
+        // lambda, its phase and the PAM always refer to the full operation.
         let L = this.currentLambda;
+        let noteText = '';
         if (L) {
             let [re, im] = L.value;
             let fmt = (x) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(2);
@@ -1654,13 +1848,25 @@ export class SymmetryVisualizer {
             row('Phase of λ', `${Math.round(L.phase * 180 / Math.PI)}°`);
             if (L.pam && L.pam.integer !== null) {
                 row('Pseudo-angular momentum', `m = ${L.pam.integer} (mod ${L.order})`, 'sym-pam');
+            } else {
+                row('Pseudo-angular momentum', '—');
             }
             if (L.degeneracy > 1) {
-                note(`Showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes.`);
+                noteText = `Showing the symmetry-adapted combination of ${L.degeneracy} degenerate modes.`;
             }
         } else {
-            note('This operation does not map the selected mode onto itself, so it has no eigenvalue here.');
+            row('Mode eigenvalue λ', '—');
+            row('Phase of λ', '—');
+            row('Pseudo-angular momentum', '—');
+            // The dropdown lists only the little group of q, so the operator
+            // exists; lambda is missing only when D(g) maps the mode partly
+            // outside its degenerate manifold (leakage above tolerance).
+            noteText = 'λ is undefined here: the operation mixes this mode with bands more than 1 cm⁻¹ away (near-degeneracy or numerical noise).';
         }
+        if (this.isPartOnly()) {
+            noteText = 'One part alone is not a symmetry; choose Both to compare with λ.';
+        }
+        note(noteText);
         this.layoutDock();
     }
 
@@ -1983,9 +2189,9 @@ export class SymmetryVisualizer {
         
         this.removeGhostLattice();
 
-        if (this.ghostAtomsCheckboxEl && !this.ghostAtomsCheckboxEl.is(':checked')) {
-            return;
-        }
+        // The checkbox toggles the ghost atoms (and their bonds) only: the
+        // moving arrows and both sets of ghost arrows are always drawn.
+        let showGhostAtoms = !this.ghostAtomsCheckboxEl || this.ghostAtomsCheckboxEl.is(':checked');
 
         if (this.currentOpIndex < 0) return;
         let op = this.cartesianOps[this.currentOpIndex];
@@ -2018,6 +2224,7 @@ export class SymmetryVisualizer {
             this.mainArrows = new InstancedArrowSet(this.crystal, nAtoms, SYM_ARROW_COLOR, 1.0, 'symmetry-main-arrows');
             this.initialGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, 0x334155, 0.3, 'symmetry-ghost-arrow-initial');
             this.finalGhostArrows = new InstancedArrowSet(this.crystal, nAtoms, SYM_ARROW_COLOR, 0.35, 'symmetry-ghost-arrow-final');
+            this.finalGhostArrows.mesh.userData.final = true;
         }
 
         this.currentMapping = this.getAtomMapping(op);
@@ -2113,7 +2320,7 @@ export class SymmetryVisualizer {
         }
 
         // Ghost atom meshes: one per atom type and per state (initial / final).
-        ghostAtomMatrices.forEach((group, atomNumber) => {
+        if (showGhostAtoms) ghostAtomMatrices.forEach((group, atomNumber) => {
             let material = new THREE.MeshLambertMaterial({
                 color: this.crystal.getAtomColorHex(atomNumber),
                 transparent: true,
@@ -2122,6 +2329,7 @@ export class SymmetryVisualizer {
             });
             let initialMesh = createStaticInstancedMesh(sphereGeom, material, group.initial, 'symmetry-ghost-initial');
             let finalMesh = createStaticInstancedMesh(sphereGeom, material, group.final, 'symmetry-ghost-final');
+            finalMesh.userData.final = true;
             this.crystal.scene.add(initialMesh);
             this.crystal.scene.add(finalMesh);
             this.ghostMeshes.push(initialMesh);
@@ -2138,7 +2346,13 @@ export class SymmetryVisualizer {
             this.crystal.scene.add(this.mainArrows.mesh);
         }
 
-        // 2. Ghost Bonds at initial and final positions (one instanced mesh)
+        if (!showGhostAtoms) {
+            sphereGeom.dispose();
+            return;
+        }
+
+        // 2. Ghost Bonds at initial and final positions (one instanced mesh
+        //    each, so the final ones can be hidden on their own)
         if (this.crystal.bonds && this.crystal.bonds.length > 0) {
             let bondMat = new THREE.MeshLambertMaterial({
                 color: 0x666666,
@@ -2149,12 +2363,13 @@ export class SymmetryVisualizer {
             let bondGeom = new THREE.CylinderGeometry(0.06, 0.06, 1, 6);
             let yAxis = new THREE.Vector3(0, 1, 0);
             let bondMatrices = [];
+            let finalBondMatrices = [];
 
             // Map each atom position object to its index (bonds reference atom.position)
             let atomIndexByPosition = new Map();
             this.crystal.atomobjects.forEach((atom, index) => atomIndexByPosition.set(atom.position, index));
 
-            let addBondMatrix = (start, end) => {
+            let addBondMatrix = (start, end, list = bondMatrices) => {
                 let mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
                 let dir = new THREE.Vector3().subVectors(end, start);
                 let len = dir.length();
@@ -2163,7 +2378,7 @@ export class SymmetryVisualizer {
                 dummy.scale.set(1, len, 1);
                 dummy.quaternion.setFromUnitVectors(yAxis, dir);
                 dummy.updateMatrix();
-                bondMatrices.push(dummy.matrix.clone());
+                list.push(dummy.matrix.clone());
             };
 
             for (let i = 0; i < this.crystal.bonds.length; i++) {
@@ -2194,13 +2409,17 @@ export class SymmetryVisualizer {
                 let targetBZ = R[2][0]*trueB.x + R[2][1]*trueB.y + R[2][2]*trueB.z + t[2];
                 let finalB = new THREE.Vector3(targetBX, targetBY, targetBZ).sub(center);
 
-                addBondMatrix(finalA, finalB);
+                addBondMatrix(finalA, finalB, finalBondMatrices);
             }
 
             if (bondMatrices.length > 0) {
                 let bondMesh = createStaticInstancedMesh(bondGeom, bondMat, bondMatrices, 'symmetry-ghost-bond');
-                this.crystal.scene.add(bondMesh);
-                this.ghostMeshes.push(bondMesh);
+                let finalBondMesh = createStaticInstancedMesh(bondGeom, bondMat, finalBondMatrices, 'symmetry-ghost-bond');
+                finalBondMesh.userData.final = true;
+                for (let mesh of [bondMesh, finalBondMesh]) {
+                    this.crystal.scene.add(mesh);
+                    this.ghostMeshes.push(mesh);
+                }
             } else {
                 bondGeom.dispose();
                 bondMat.dispose();

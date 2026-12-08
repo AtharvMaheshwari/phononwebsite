@@ -274,7 +274,7 @@
                             <div class="sym-row sym-row-head">
                                 <label for="sym-op-select" class="sym-title">Symmetry operation</label>
                                 <select id="sym-op-select"></select>
-                                <button type="button" class="sym-icon-btn" id="sym-view-axis-btn" title="Look along the symmetry axis" aria-label="Look along the symmetry axis">
+                                <button type="button" class="sym-icon-btn" id="sym-view-axis-btn" title="Look along the rotation axis" aria-label="Look along the rotation axis">
                                     <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6" class="sym-fill"/></svg>
                                 </button>
                                 <button type="button" class="sym-icon-btn" data-sym-close title="Close symmetry viewer" aria-label="Close symmetry viewer">
@@ -291,14 +291,19 @@
                                 </label>
                                 <input id="sym-slider-rot" class="sym-progress" type="range" min="0" max="100" value="0" step="1" aria-labelledby="sym-slider-rot-label">
                                 <span id="sym-slider-rot-label" class="sym-progress-text">Operation</span>
+                                <div id="sym-step-mode" class="sym-seg" role="radiogroup" aria-label="Animate part of the operation" hidden>
+                                    <label><input type="radio" name="sym-step-mode" value="part1" class="sym-visually-hidden"><span data-sym-part="part1">Part 1</span></label>
+                                    <label><input type="radio" name="sym-step-mode" value="part2" class="sym-visually-hidden"><span data-sym-part="part2">Part 2</span></label>
+                                    <label><input type="radio" name="sym-step-mode" value="both" class="sym-visually-hidden" checked><span>Both</span></label>
+                                </div>
                             </div>
 
-                            <dl id="sym-op-label" class="sym-readout"></dl>
+                            <dl id="sym-op-label" class="sym-readout" aria-live="polite"></dl>
 
                             <div class="sym-row sym-row-options">
                                 <label class="sym-check"><input type="checkbox" id="sym-show-ghost-atoms" checked> Ghost atoms</label>
                                 <label class="sym-check"><input type="checkbox" id="sym-show-bonds" checked> Ghost bonds</label>
-                                <label class="sym-check"><input type="checkbox" id="sym-show-planes"> Lattice planes</label>
+                                <label class="sym-check"><input type="checkbox" id="sym-show-planes"> Cartesian axes</label>
                                 <button id="sym-show-reference-btn" type="button" class="sym-text-btn">Reference crystal</button>
                             </div>
                         </section>
