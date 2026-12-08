@@ -1,0 +1,22 @@
+[
+    {
+        "folder": "data/localdb2/al4li4o8",
+        "name": "Al4Li4O8 ( test )"
+    },
+    {
+        "folder": "data/localdb2/graphene",
+        "name": "Graphene ( test )"
+    },
+    {
+        "folder": "data/localdb2/silicon",
+        "name": "Silicon"
+    },
+    {
+        "folder": "data/localdb2/diamond",
+        "name": "Diamond"
+    },
+    {
+        "folder": "data/localdb2/gaas",
+        "name": "GaAs"
+    }
+]

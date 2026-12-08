@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>TSS Physics - Visualization of phonons</title>
+<!-- META TAGS about the Website-->
+    <meta name="author" content="Henrique Miranda, Raoul Weber">
+    <meta name="copyright" content="2014 Theoretical Solid-State Physics Group of University of Luxembourg">
+    <meta http-equiv="content-language" content="text/html; charset=utf-8; en">
+    <meta name="title" content="Theoretical Solid-State Physics: Phonon visualizations">
+    <meta name="description" content="Interactive website for the visualization of phonons (lattice vibrations).">
+    <meta name="keywords" content="University of Luxembourg, theoretical
+        solid-state physics, phonons, lattice vibrations, visualization of phonons, phonon dispersion">
+
+<!-- META TAGS start Jmol animation -->
+    <meta name="Title" content="Phonon animation">
+    <meta name="Format" content="text/html">
+    <meta name="Language" content="en">
+    <meta charset="utf-8">
+
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <link rel="stylesheet" type="text/css" href="css/style.css">
+    <script src="libs/CCapture.js"></script>
+    <script src="libs/gif.js"></script>
+    <script src="main.min.js" type="module"></script>
+
+</head>
+
+<body>
+    <div class="container">
+        <ul class="navigation">
+            <li><a href="index.html">Home</a></li>
+            <li><a href="phonon.html">Phonons</a></li>
+            <li><a href="exciton.html">Excitons</a></li>
+            <li><a href="structure.html">Structures</a></li>
+        </ul>
+        <div style="display: flex; flex-direction: row; flex: 1; min-height: 0; height: 100%;">
+            <div class="flex-menu" style="flex: 0 0 330px; position: relative; height: 100%; order: -1;">
+                <div id="menu">
+                    <div id="material-list">
+                    <h3>Materials:</h3>
+                    <input id="materials_filter" type="text" placeholder="Filter materials or elements, e.g. Be C">
+                    <ul id="mat"></ul>
+                    <ul id="ref"></ul>
+                </div>
+
+                <div id="options-list">
+                    <div>
+                        <h3>Custom file:</h3>
+                        <input type="file" id="file-input" name="customfile"/>
+                    </div>
+
+
+
+                    <div>
+                        <h3>Repetitions:</h3>
+                        <input id="nx" value="3" type="number">
+                        <input id="ny" value="3" type="number">
+                        <input id="nz" value="3" type="number">
+                        <button id="update" type="button">update</button>
+                    </div>
+
+                    <div>
+                        <h3>Mode selection:</h3>
+                        k-index <input id="kindex" value="1" type="number">
+                        band <input id="nindex" value="1" type="number">
+                        <button id="modeselect" type="button">apply</button>
+                    </div>
+
+                    <!-- <div style="display: table;">
+                        <div style="display: table-cell; padding-right: 5px;">
+                            <h3>Camera:</h3>
+                            <button id="camerax" type="button">x</button>
+                            <button id="cameray" type="button">y</button>
+                            <button id="cameraz" type="button">z</button>
+                            <button id="cameraq" type="button" style="background:#0284c7; color:white; border:none;">q-vec</button>
+                            <button id="cameraqperp" type="button" style="background:#0284c7; color:white; border:none;">q-perp</button>
+                        </div>
+                        <div style="display: table-cell; padding-right: 5px;">
+                            <h3>Cell:</h3>
+                            <input id="drawcell" type="checkbox">on</input>
+                        </div>
+                        <div style="display: table-cell;">
+                            <h3>Export movie:</h3>
+                            <button id="gifbutton"  type="button">gif</button>
+                            <button id="webmbutton" type="button">webm</button>
+                            <div id="progress"></div>
+                        </div>
+                    </div> -->
+
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                        <h3>Camera:</h3>
+                        <button id="camerax" type="button">x</button>
+                        <button id="cameray" type="button">y</button>
+                        <button id="cameraz" type="button">z</button>
+                        <!-- <br> -->
+                        <button id="cameraq" type="button" style="background:#0284c7; color:white; border:none;">q-vec</button>
+                        <button id="cameraqperp" type="button" style="background:#0284c7; color:white; border:none;">q-perp</button>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                        <h3>Cell:</h3>
+                        <input id="drawcell" type="checkbox">on</input>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                        <h3>Export movie:</h3>
+                        <button id="gifbutton"  type="button">gif</button>
+                        <button id="webmbutton" type="button">webm</button>
+                        <div id="progress"></div>
+                    </div>
+
+                    <!-- <br> -->
+
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                        <input id="mode_weights_plot" type="checkbox">mode weights</input>
+                        
+                        <label style="margin-left: 10px;"><input type="radio" name="appearance_radio" value="shading" checked> Shaded</label>
+                        <label><input type="radio" name="appearance_radio" value="color"> Flat Color</label>
+                        
+                        <input id="drawshading" type="checkbox" checked style="display:none">
+                        <input id="drawlines" type="checkbox" style="display:none">
+                    </div>
+
+
+                    <div>
+                        <h3>Amplitude:</h3>
+                        <input id="amplitude_range" type="range">
+                        <input id="amplitude_box"   type="number">
+                    </div>
+
+                    <div>
+                        <h3>Speed:</h3>
+                        <input id="speed_range" type="range">
+                        <button id="playpause" type="button">pause</button>
+                    </div>
+
+                    
+                    <div class="appearance-subsection">Vectors</div>
+                        <!-- <div class="appearance-row">
+                            <label for="arrow_color_input">color</label>
+                            <input id="arrow_color_input" type="color">
+                        </div>
+                        <div class="appearance-row">
+                            <label for="drawvectors">visible</label>
+                            <div class="appearance-controls">
+                                <input id="drawvectors" type="checkbox">on</input>
+                            </div>
+                        </div> -->
+
+                        <div class="appearance-container">
+                            <div class="appearance-row">
+                                <label for="arrow_color_input">color</label>
+                                <input id="arrow_color_input" type="color">
+                            </div>
+
+                            <div class="appearance-row">
+                                <label for="drawvectors">visible</label>
+                                <div class="appearance-controls">
+                                    <input id="drawvectors" type="checkbox">
+                                    <label for="drawvectors">on</label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="appearance-row">
+                            <label for="arrow_radius_input">radius</label>
+                            <div class="appearance-controls">
+                                <input id="arrow_radius_input" type="number" min="0.01" max="1.0" step="0.01" value="0.1">
+                                <button id="appearance_reset_vectors_button" type="button">reset</button>
+                            </div>
+                        </div>
+
+                        <div class="appearance-row">
+                            <label for="vectors_amplitude_range">size</label>
+                            <input id="vectors_amplitude_range" type="range">
+                        </div>
+
+                    <div class="advanced-appearance">
+                        <div class="appearance-subsection">Atom</div>
+                        <div class="appearance-row">
+                            <label for="displaystyle">display</label>
+                            <select id='displaystyle'>
+                              <option value="jmol">Jmol</option>
+                              <option value="vesta">Vesta</option>
+                            </select>
+                        </div>
+                        <div class="appearance-row">
+                            <label for="appearance_atom_list">type</label>
+                            <div id="appearance_atom_list" class="appearance-atom-list"></div>
+                        </div>
+                        <div class="appearance-row">
+                            <label for="atom_color_input">color</label>
+                            <input id="atom_color_input" type="color">
+                        </div>
+                        <div class="appearance-row">
+                            <label for="atom_radius_input">radius</label>
+                            <div class="appearance-controls">
+                                <input id="atom_radius_input" type="number" min="0.1" max="5.0" step="0.05" value="1.0">
+                                <button id="appearance_reset_atom_button" type="button">reset</button>
+                            </div>
+                        </div>
+                        <div class="appearance-subsection">Bonds</div>
+                        <div class="appearance-row">
+                            <label for="bond_color_input">color</label>
+                            <div class="appearance-controls">
+                                <input id="bond_color_input" type="color">
+                                <button id="appearance_reset_bonds_button" type="button">reset</button>
+                            </div>
+                        </div>
+                        <div class="appearance-row">
+                            <label for="bond_radius_input">radius</label>
+                            <input id="bond_radius_input" type="number" min="0.01" max="1.0" step="0.01" value="0.1">
+                        </div>
+                        <div class="appearance-row">
+                            <label for="bond_color_by_atom_checkbox">split colors</label>
+                            <div class="appearance-controls">
+                                <input id="bond_color_by_atom_checkbox" type="checkbox">on</input>
+                            </div>
+                        </div>
+                        <div class="appearance-row">
+                            <label for="bond_rules_list">types</label>
+                            <div id="bond_rules_list"></div>
+                        </div>
+                        <div class="appearance-row">
+                            <label for="bond_add_atom_a">bond</label>
+                            <div class="appearance-controls">
+                                <select id="bond_add_atom_a"></select>
+                                <select id="bond_add_atom_b"></select>
+                                <input id="bond_add_cutoff_input" type="number" min="0.01" step="0.01" placeholder="max">
+                                <button id="bond_add_button" type="button">add</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <h3>Lattice parameters (Ångström):</h3>
+                        <table id="lattice">
+                        </table>
+                    </div>
+
+                    <div>
+                        <h3>Atomic positions (reduced):</h3>
+                        <div>
+                            <table id="atompos">
+                            </table>
+                        </div>
+                    </div>
+
+                    <!--
+                    <div>
+                        <h3>Export displacement:</h3>
+                        Phase (°): 
+                        <input  id="phase" type="number" value="0.0" min="0.0" max="360.0" step ="45">
+                        <button id="xsf"    type="button">xsf</button>
+                        <button id="poscar" type="button">POSCAR</button>
+                    </div>
+                    -->
+                </div>
+            </div>
+        </div>
+
+
+            <div style="display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%;">
+                <div class="material-name"><h1 id="name">Material</h1></div>
+                <div class="flex-container" style="flex: 1; min-height: 0; height: 100%;">
+                    <div class="flex-vibcrystal" style="height: 100%; position: relative;">
+                        <div id="vibcrystal"></div>
+
+                        <!-- Symmetry viewer: toggle, then a panel docked under the 3D view -->
+                        <button id="sym-animator-toggle" type="button">Symmetry viewer</button>
+
+                        <section id="sym-animator-panel" aria-label="Symmetry viewer">
+                            <div class="sym-row sym-row-head">
+                                <label for="sym-op-select" class="sym-title">Symmetry operation</label>
+                                <select id="sym-op-select"></select>
+                                <button type="button" class="sym-icon-btn" id="sym-view-axis-btn" title="Look along the rotation axis" aria-label="Look along the rotation axis">
+                                    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6" class="sym-fill"/></svg>
+                                </button>
+                                <button type="button" class="sym-icon-btn" data-sym-close title="Close symmetry viewer" aria-label="Close symmetry viewer">
+                                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+                                </button>
+                            </div>
+
+                            <div class="sym-row sym-row-progress" id="sym-slider-rot-container">
+                                <input type="checkbox" id="sym-autoplay" class="sym-visually-hidden">
+                                <label for="sym-autoplay" class="sym-icon-btn sym-play" title="Play or pause the operation">
+                                    <svg class="sym-icon-play" viewBox="0 0 20 20" aria-hidden="true"><path class="sym-fill" d="M7 5.2v9.6l7.6-4.8z"/></svg>
+                                    <svg class="sym-icon-pause" viewBox="0 0 20 20" aria-hidden="true"><path class="sym-fill" d="M6.2 5h2.6v10H6.2zM11.2 5h2.6v10h-2.6z"/></svg>
+                                    <span class="sym-visually-hidden">Play</span>
+                                </label>
+                                <input id="sym-slider-rot" class="sym-progress" type="range" min="0" max="100" value="0" step="1" aria-labelledby="sym-slider-rot-label">
+                                <span id="sym-slider-rot-label" class="sym-progress-text">Operation</span>
+                                <div id="sym-step-mode" class="sym-seg" role="radiogroup" aria-label="Animate part of the operation" hidden>
+                                    <label><input type="radio" name="sym-step-mode" value="part1" class="sym-visually-hidden"><span data-sym-part="part1">Part 1</span></label>
+                                    <label><input type="radio" name="sym-step-mode" value="part2" class="sym-visually-hidden"><span data-sym-part="part2">Part 2</span></label>
+                                    <label><input type="radio" name="sym-step-mode" value="both" class="sym-visually-hidden" checked><span>Both</span></label>
+                                </div>
+                            </div>
+
+                            <dl id="sym-op-label" class="sym-readout" aria-live="polite"></dl>
+
+                            <div class="sym-row sym-row-options">
+                                <label class="sym-check"><input type="checkbox" id="sym-show-ghost-atoms" checked> Ghost atoms</label>
+                                <label class="sym-check"><input type="checkbox" id="sym-show-bonds" checked> Ghost bonds</label>
+                                <label class="sym-check"><input type="checkbox" id="sym-show-planes"> Cartesian axes</label>
+                                <button id="sym-show-reference-btn" type="button" class="sym-text-btn">Reference crystal</button>
+                            </div>
+                        </section>
+
+                        <!-- Reference Crystal Popup -->
+                        <div id="sym-reference-popup" style="display: none; position: absolute; top: 20px; right: 20px; width: 400px; height: 450px; background: white; border: 1px solid #ccc; box-shadow: 0 4px 8px rgba(0,0,0,0.2); z-index: 1000; flex-direction: column; border-radius: 6px; overflow: hidden; resize: both;">
+                            <div id="sym-reference-header" style="padding: 10px 15px; background: #f1f5f9; border-bottom: 1px solid #e2e8f0; cursor: move; display: flex; justify-content: space-between; align-items: center; user-select: none;">
+                                <strong style="color: #0f172a; font-family: 'Open Sans', sans-serif; font-size: 14px;">Reference Crystal</strong>
+                                <div>
+                                    <button id="sym-reference-sync-btn" style="background: #047857; color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-right: 10px;">Sync Camera</button>
+                                    <button id="sym-reference-close-btn" style="background: transparent; border: none; font-size: 16px; cursor: pointer; color: #64748b; line-height: 1;">✕</button>
+                                </div>
+                            </div>
+                            <div id="sym-reference-viewer" style="flex-grow: 1; position: relative;"></div>
+                        </div>
+
+                    </div>
+
+            <div class="flex-highcharts" style="height: 100%;">
+                <div id="plot-view-controls" role="tablist" aria-label="Plot view" style="display:none; margin-bottom:12px;">
+                    <button type="button" role="tab" data-plot-view="dispersion" aria-selected="false">Dispersion</button>
+                    <button type="button" role="tab" data-plot-view="raman" aria-selected="false">Raman</button>
+                </div>
+                <div id="plot-chart-area">
+                    <div id="highcharts"></div>
+                    <div id="raman-spectrum">
+                        <div id="raman-spectrum-chart"></div>
+                        <div id="raman-table-container"></div>
+                    </div>
+                </div>
+                <div id="plot_properties_panel">
+                    <div class="plot-properties-row">
+                        <label for="heatmap_property" class="plot-properties-label">Properties</label>
+                        <select id="heatmap_property">
+                            <option value="none">Frequency only</option>
+                            <option value="angular_momentum_x">Angular momentum Jx (ħ)</option>
+                            <option value="angular_momentum_y">Angular momentum Jy (ħ)</option>
+                            <option value="angular_momentum_z">Angular momentum Jz (ħ)</option>
+                            <option value="helicity">Helicity J·q̂ (ħ)</option>
+                            <option value="cycloidicity_x">Cycloidicity (q̂×J)x (ħ)</option>
+                            <option value="cycloidicity_y">Cycloidicity (q̂×J)y (ħ)</option>
+                            <option value="cycloidicity_z">Cycloidicity (q̂×J)z (ħ)</option>
+                            <option value="pam">Pseudo-angular momentum m (mod n)</option>
+                        </select>
+                    </div>
+                    <div id="heatmap_colorbar" style="width: 100%; min-width: 180px; display: none;"></div>
+                    <div id="selected_mode_info" style="display: none;">
+                        <span class="selected-mode-label">Frequency:</span> <span id="info_frequency" class="selected-mode-value" style="margin-right: 15px;"></span>
+                        <span id="info_property_row" style="display: none;"><span id="info_property_label" class="selected-mode-label">Property:</span> <span id="info_property_value" class="selected-mode-value"></span></span>
+                    </div>
+                </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    </div>
+</body>
+</html>
