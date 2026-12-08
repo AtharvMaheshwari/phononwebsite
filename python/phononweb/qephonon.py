@@ -4,6 +4,7 @@
 # This file is part of the phononwebsite project
 #
 """ Read phonon dispersion from quantum espresso """
+import re
 from math import pi
 import numpy as np
 from phononweb.pw import PwIn
